@@ -1,7 +1,8 @@
-const { app, BrowserWindow, shell, ipcMain, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, Menu, dialog, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const {
   parseOpenRequestsFromArgv,
@@ -35,6 +36,51 @@ const PREFERRED_PORT = 39281;
 const SERVER_BOOT_MS = 45000;
 const SERVER_BOOT_AT_LOGIN_MS = 90000;
 const LOGIN_START_DELAY_MS = 4000;
+const SERVER_AUTH_TOKEN = crypto.randomBytes(32).toString('hex');
+let cachedVaultKey = null;
+
+/**
+ * Load or generate a 32-byte AES-256 vault key protected by Electron safeStorage
+ * (macOS Keychain / Windows DPAPI / Linux Secret Service).
+ */
+function getOrCreateVaultKey() {
+  if (cachedVaultKey !== null) return cachedVaultKey;
+  try {
+    if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
+      logLine('safeStorage unavailable; password vault encryption disabled');
+      cachedVaultKey = '';
+      return cachedVaultKey;
+    }
+    const dir = app.getPath('userData');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const keyPath = path.join(dir, 'vault.key');
+    if (fs.existsSync(keyPath)) {
+      const enc = fs.readFileSync(keyPath);
+      const dec = safeStorage.decryptString(enc).trim();
+      if (/^[0-9a-f]{64}$/i.test(dec)) {
+        cachedVaultKey = dec;
+        return cachedVaultKey;
+      }
+      logLine('vault.key invalid; regenerating');
+    }
+    const fresh = crypto.randomBytes(32).toString('hex');
+    const enc = safeStorage.encryptString(fresh);
+    const tmp = `${keyPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, enc, { mode: 0o600 });
+    fs.renameSync(tmp, keyPath);
+    try {
+      fs.chmodSync(keyPath, 0o600);
+    } catch {
+      /* Windows */
+    }
+    cachedVaultKey = fresh;
+    return cachedVaultKey;
+  } catch (err) {
+    logLine(`Vault key setup failed: ${err?.message || err}`);
+    cachedVaultKey = '';
+    return cachedVaultKey;
+  }
+}
 
 /** @type {string | null} */
 let logFilePath = null;
@@ -166,10 +212,31 @@ async function resolveNodeBinaryReady(timeoutMs = 30000) {
 function probeServer(port, timeoutMs = 800) {
   return new Promise((resolve) => {
     const req = http.get(
-      { host: '127.0.0.1', port, path: '/api/snippets', timeout: timeoutMs },
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/api/health',
+        timeout: timeoutMs,
+        headers: { 'X-DockTerm-Token': SERVER_AUTH_TOKEN },
+      },
       (res) => {
-        res.resume();
-        resolve(true);
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          try {
+            const data = JSON.parse(body);
+            resolve(
+              res.statusCode === 200 &&
+                data?.app === 'dockterm' &&
+                (!data.authRequired || data.authenticated === true)
+            );
+          } catch {
+            resolve(false);
+          }
+        });
       }
     );
     req.on('error', () => resolve(false));
@@ -211,10 +278,35 @@ function waitForServer(port, timeoutMs, isDead) {
       }
 
       const req = http.get(
-        { host: '127.0.0.1', port, path: '/api/snippets', timeout: 1000 },
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/api/health',
+          timeout: 1000,
+          headers: { 'X-DockTerm-Token': SERVER_AUTH_TOKEN },
+        },
         (res) => {
-          res.resume();
-          finish(null, port);
+          let body = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            body += chunk;
+          });
+          res.on('end', () => {
+            try {
+              const data = JSON.parse(body);
+              if (
+                res.statusCode === 200 &&
+                data?.app === 'dockterm' &&
+                (!data.authRequired || data.authenticated === true)
+              ) {
+                finish(null, port);
+                return;
+              }
+            } catch {
+              /* retry */
+            }
+            retry();
+          });
         }
       );
       const retry = () => {
@@ -274,12 +366,16 @@ function startBackend(timeoutMs = SERVER_BOOT_MS) {
     killServerProc();
 
     const runtimeBinDir = path.dirname(nodeBin);
+    const vaultKey = getOrCreateVaultKey();
     serverProc = spawn(nodeBin, [serverEntry], {
       cwd: appRoot(),
       env: {
         ...process.env,
         NODE_ENV: 'production',
         DOCKTERM_ROOT: appRoot(),
+        DOCKTERM_AUTH_TOKEN: SERVER_AUTH_TOKEN,
+        DOCKTERM_TAILSCALE_DIR: path.join(app.getPath('userData'), 'tailscale'),
+        ...(vaultKey ? { DOCKTERM_VAULT_KEY: vaultKey } : {}),
         HOST: '127.0.0.1',
         PORT: String(port),
         ELECTRON_RUN_AS_NODE: undefined,
@@ -923,11 +1019,19 @@ async function createWindow(opts = {}) {
   });
 
   const port = await ensureBackend();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  await win.webContents.session.cookies.set({
+    url: baseUrl,
+    name: 'dockterm_token',
+    value: SERVER_AUTH_TOKEN,
+    httpOnly: true,
+    sameSite: 'strict',
+  });
   if (asPrimary && !opts.skipSplash) {
     const splashPath = path.join(__dirname, 'splash.html');
     await win.loadFile(splashPath);
   }
-  await win.loadURL(`http://127.0.0.1:${port}`);
+  await win.loadURL(baseUrl);
   try {
     win.webContents.navigationHistory?.clear?.();
     if (typeof win.webContents.clearHistory === 'function') {

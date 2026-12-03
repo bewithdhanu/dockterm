@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LuLayoutGrid, LuPanelLeft, LuPanelRight } from 'react-icons/lu';
 import { TitleBar } from './TitleBar.jsx';
 import { AppThemeControl } from './AppThemeControl.jsx';
+import { TailscaleControl } from './TailscaleControl.jsx';
+import {
+  TailscaleIcon,
+  ensureTailscaleConnected,
+  useTailscaleStatus,
+} from './TailscaleIcon.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
 import { NavRail } from './NavRail.jsx';
 import { HostsView } from './HostsView.jsx';
@@ -103,6 +109,8 @@ export default function App() {
   const [dropTarget, setDropTarget] = useState(null); // { id, zone: 'right'|'bottom' }
   const hostsApi = useSshHosts();
   const hostOs = useHostOs();
+  const tsStatus = useTailscaleStatus();
+  const tsReady = Boolean(tsStatus?.routingActive);
 
   const focusedConnectionKey = useMemo(() => {
     const tab = tabs.find((t) => t.id === activeId);
@@ -282,6 +290,7 @@ export default function App() {
               ssh: p.ssh || null,
               cwd: p.cwd || null,
               kind: p.kind || (p.ssh ? 'ssh' : 'shell'),
+              useTailscale: Boolean(p.useTailscale),
               scrollback: serializersRef.current.get(p.id)?.() || '',
             })),
         };
@@ -334,6 +343,7 @@ export default function App() {
             ssh: p.ssh || null,
             cwd: p.cwd || null,
             kind: p.kind,
+            useTailscale: Boolean(p.useTailscale),
             scrollback: serializersRef.current.get(p.id)?.() || '',
           })),
         };
@@ -352,10 +362,12 @@ export default function App() {
               scrollback: p.scrollback || '',
               ssh: p.ssh || null,
               cwd: p.cwd || null,
+              useTailscale: Boolean(p.useTailscale),
             },
             title: t.title,
             ssh: p.ssh || undefined,
             cwd: p.cwd || undefined,
+            useTailscale: Boolean(p.useTailscale),
           });
           ws.send(
             JSON.stringify({
@@ -367,6 +379,7 @@ export default function App() {
               ssh: p.ssh || undefined,
               cwd: p.cwd || undefined,
               remoteCwd: p.ssh ? p.cwd || undefined : undefined,
+              useTailscale: Boolean(p.useTailscale),
             })
           );
         });
@@ -441,6 +454,11 @@ export default function App() {
             kind:
               msg.kind ||
               (pending?.ssh || pending?.restore?.ssh ? 'ssh' : 'shell'),
+            useTailscale: Boolean(
+              msg.useTailscale ??
+                pending?.useTailscale ??
+                pending?.restore?.useTailscale
+            ),
             cwd: msg.cwd || pending?.cwd || pending?.restore?.cwd || null,
             scrollback: pending?.restore?.scrollback || '',
             sshStatus: isSsh ? 'connecting' : null,
@@ -674,7 +692,12 @@ export default function App() {
   }, []);
 
   const addTab = useCallback(
-    (opts = {}) => {
+    async (opts = {}) => {
+      const useTailscale = Boolean(opts.useTailscale);
+      if (useTailscale) {
+        const ready = await ensureTailscaleConnected();
+        if (!ready) return;
+      }
       setMainView('session');
       requestCreate(
         {
@@ -682,6 +705,7 @@ export default function App() {
           title: opts.title,
           ssh: opts.ssh,
           cwd: opts.cwd,
+          useTailscale,
         },
         {
           type: 'create',
@@ -691,6 +715,7 @@ export default function App() {
           ssh: opts.ssh || undefined,
           cwd: opts.cwd || undefined,
           remoteCwd: opts.ssh ? opts.cwd || undefined : undefined,
+          useTailscale,
         }
       );
     },
@@ -979,6 +1004,7 @@ export default function App() {
     if (!ctxMenu.tabId) {
       return [
         { id: 'new', label: 'New tab', shortcut: '⌘T' },
+        { id: 'new-ts', label: 'New tab (Tailscale)' },
         {
           id: 'reopen',
           label: 'Reopen closed tab',
@@ -1010,6 +1036,7 @@ export default function App() {
 
     return [
       { id: 'new', label: 'New tab', shortcut: '⌘T' },
+      { id: 'new-ts', label: 'New tab (Tailscale)' },
       { id: 'new-right', label: 'New tab to the right' },
       { id: 'duplicate', label: 'Duplicate tab', disabled: isEditor },
       { separator: true },
@@ -1072,7 +1099,11 @@ export default function App() {
       const tabId = ctxMenu.tabId;
 
       if (actionId === 'new') {
-        addTab();
+        void addTab();
+        return;
+      }
+      if (actionId === 'new-ts') {
+        void addTab({ useTailscale: true });
         return;
       }
       if (actionId === 'reopen') {
@@ -1108,6 +1139,7 @@ export default function App() {
               title,
               ssh: focus?.ssh || undefined,
               cwd: focus?.cwd || undefined,
+              useTailscale: Boolean(focus?.useTailscale),
             },
             {
               type: 'create',
@@ -1118,6 +1150,7 @@ export default function App() {
               ssh: focus?.ssh || undefined,
               cwd: focus?.cwd || undefined,
               remoteCwd: focus?.ssh ? focus?.cwd || undefined : undefined,
+              useTailscale: Boolean(focus?.useTailscale),
             }
           );
           break;
@@ -1258,11 +1291,14 @@ export default function App() {
   }, []);
 
   const connectSsh = useCallback(
-    (host) => {
+    (host, opts = {}) => {
       hostsApi.markRecent(host.alias);
-      setMainView('session');
       // sshAlias is the OpenSSH Host token (required when display alias has spaces).
-      addTab({ title: host.alias, ssh: host.sshAlias || host.alias });
+      void addTab({
+        title: host.alias,
+        ssh: host.sshAlias || host.alias,
+        useTailscale: Boolean(opts?.useTailscale),
+      });
     },
     [addTab, hostsApi]
   );
@@ -1362,6 +1398,7 @@ export default function App() {
         session={mainView === 'session'}
         trailing={
           <div className="chrome-trailing-row">
+            <TailscaleControl />
             <AppThemeControl />
             {mainView === 'session' ? (
               <div
@@ -1481,7 +1518,11 @@ export default function App() {
                       mainView === 'session' && tab.id === activeId
                         ? 'active'
                         : ''
-                    } ${tab.kind === 'editor' ? 'editor-tab' : ''}`}
+                    } ${tab.kind === 'editor' ? 'editor-tab' : ''} ${
+                      tab.panes?.some((p) => p.useTailscale)
+                        ? 'is-tailscale'
+                        : ''
+                    }`}
                     onClick={() => openSessionTab(tab.id)}
                     onContextMenu={(e) => openCtxMenu(e, tab.id)}
                     onDoubleClick={() => {
@@ -1503,6 +1544,14 @@ export default function App() {
                     >
                       ×
                     </span>
+                    {tab.panes?.some((p) => p.useTailscale) && (
+                      <span
+                        className="tab-ts-badge"
+                        title="Running via Tailscale"
+                      >
+                        <TailscaleIcon size={12} />
+                      </span>
+                    )}
                     <span className="tab-title">
                       {tab.kind === 'editor' ? tab.title : tab.title}
                     </span>
@@ -1517,18 +1566,35 @@ export default function App() {
                 </div>
               );
             })}
-            <button
-              type="button"
-              className="new-tab"
-              onClick={() => {
-                setMainView('session');
-                addTab();
-              }}
-              onContextMenu={(e) => openCtxMenu(e, null)}
-              title="New terminal"
-            >
-              +
-            </button>
+            <div className="new-tab-group">
+              <button
+                type="button"
+                className="new-tab"
+                onClick={() => {
+                  void addTab({ useTailscale: false });
+                }}
+                onContextMenu={(e) => openCtxMenu(e, null)}
+                title="New terminal (direct)"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className={`new-tab new-tab-ts ${tsReady ? 'ready' : ''}`}
+                onClick={() => {
+                  void addTab({ useTailscale: true });
+                }}
+                onContextMenu={(e) => openCtxMenu(e, null)}
+                title={
+                  tsReady
+                    ? 'New terminal via Tailscale'
+                    : 'New terminal via Tailscale (connects Tailscale first)'
+                }
+                aria-label="New terminal via Tailscale"
+              >
+                <TailscaleIcon size={12} />
+              </button>
+            </div>
           </div>
         </div>
       </TitleBar>
@@ -1594,9 +1660,8 @@ export default function App() {
                       : cur
                   );
                 }}
-                onOpenTerminal={() => {
-                  setMainView('session');
-                  addTab();
+                onOpenTerminal={(opts) => {
+                  void addTab(opts || {});
                 }}
                 onOpenConfig={openConfigAndShow}
               />
@@ -1608,9 +1673,8 @@ export default function App() {
                   setSnippetDetail(null);
                   setHistoryDetail(entry || null);
                 }}
-                onOpenTerminal={() => {
-                  setMainView('session');
-                  addTab();
+                onOpenTerminal={(opts) => {
+                  void addTab(opts || {});
                 }}
                 onOpenConfig={openConfigAndShow}
               />
@@ -1623,9 +1687,8 @@ export default function App() {
                   hostDetail?.mode === 'edit' ? hostDetail.host?.alias : null
                 }
                 onConnect={connectSsh}
-                onOpenTerminal={() => {
-                  setMainView('session');
-                  addTab();
+                onOpenTerminal={(opts) => {
+                  void addTab(opts || {});
                 }}
                 onOpenConfig={openConfigAndShow}
                 onOpenNewHost={() => {

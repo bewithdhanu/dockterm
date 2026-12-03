@@ -4,6 +4,8 @@ import fs from 'fs';
 import os from 'os';
 import { pidsForLocalPort } from './processInfo.js';
 import { hasPasswordlessSudo, REMOTE_SUDO_SETUP } from './sudo.js';
+import { withSshBatchSession } from './sshSessionIdentity.js';
+import { getTailscaleSocksUrl } from './tailscale.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -174,16 +176,29 @@ async function getLocalDiskStats() {
   }
 }
 
-async function getPublicIp() {
+const PUBLIC_IP_CACHE_MS = 10 * 60 * 1000;
+/** @type {Map<string, { at: number, value: string }>} */
+const localPublicIpCache = new Map();
+/** @type {Map<string, Promise<string>>} */
+const localPublicIpInFlight = new Map();
+
+export function invalidatePublicIpCache() {
+  localPublicIpCache.delete('tailscale');
+}
+
+async function fetchPublicIpOnce({ useTailscale = false } = {}) {
+  const socksUrl = getTailscaleSocksUrl({ useTailscale });
+  if (useTailscale && !socksUrl) return '';
+  const curlProxy = socksUrl ? ['--proxy', socksUrl] : [];
   const tries = [
-    ['curl', ['-4', '-fsS', '--max-time', '2', 'https://api.ipify.org']],
-    ['curl', ['-4', '-fsS', '--max-time', '2', 'https://ifconfig.me/ip']],
-    ['curl', ['-4', '-fsS', '--max-time', '2', 'https://icanhazip.com']],
-    ['dig', ['+short', 'myip.opendns.com', '@208.67.222.222']],
+    ['curl', [...curlProxy, '-4', '-fsS', '--max-time', '4', 'https://api.ipify.org']],
+    ['curl', [...curlProxy, '-4', '-fsS', '--max-time', '4', 'https://ifconfig.me/ip']],
+    ['curl', [...curlProxy, '-4', '-fsS', '--max-time', '4', 'https://icanhazip.com']],
+    ...(socksUrl ? [] : [['dig', ['+short', 'myip.opendns.com', '@208.67.222.222']]]),
   ];
   for (const [bin, args] of tries) {
     try {
-      const { stdout } = await execFileAsync(bin, args, { timeout: 3500 });
+      const { stdout } = await execFileAsync(bin, args, { timeout: 5500 });
       const ip = String(stdout || '')
         .trim()
         .split(/\s+/)[0];
@@ -195,14 +210,37 @@ async function getPublicIp() {
   return '';
 }
 
+async function getPublicIp({ useTailscale = false } = {}) {
+  const key = useTailscale ? 'tailscale' : 'direct';
+  const cached = localPublicIpCache.get(key);
+  if (cached && Date.now() - cached.at < PUBLIC_IP_CACHE_MS) {
+    return cached.value;
+  }
+  if (!localPublicIpInFlight.has(key)) {
+    const p = fetchPublicIpOnce({ useTailscale })
+      .then((value) => {
+        if (value) localPublicIpCache.set(key, { at: Date.now(), value });
+        return value;
+      })
+      .finally(() => {
+        localPublicIpInFlight.delete(key);
+      });
+    localPublicIpInFlight.set(key, p);
+  }
+  return localPublicIpInFlight.get(key);
+}
+
 /**
  * System stats for a local PTY session.
  */
-export async function getProcessTreeStats(rootPid) {
+export async function getProcessTreeStats(
+  rootPid,
+  { useTailscale = false } = {}
+) {
   const info = platformInfo();
   const [disk, publicIp, systemCpu, sudoOk] = await Promise.all([
     getLocalDiskStats(),
-    getPublicIp(),
+    getPublicIp({ useTailscale }),
     getLocalCpuPercent(),
     hasPasswordlessSudo(),
   ]);
@@ -406,10 +444,12 @@ export function killPortCommandForPty(
 /**
  * Kill a PID on a remote host via SSH (uses passwordless sudo when available).
  */
-export async function killPidOnRemote(alias, pid, { force = false } = {}) {
-  const host = String(alias || '').trim();
+export async function killPidOnRemote(
+  alias,
+  pid,
+  { force = false, useTailscale = false } = {}
+) {
   const n = Number(pid);
-  if (!host || /[\s;|&$`<>]/.test(host)) throw new Error('Invalid SSH host');
   if (!Number.isInteger(n) || n <= 0) throw new Error('Invalid PID');
 
   const sig = force ? '9' : 'TERM';
@@ -418,19 +458,25 @@ export async function killPidOnRemote(alias, pid, { force = false } = {}) {
     `if [ -n "$SUDO" ]; then $SUDO kill -${sig} ${n}; else kill -${sig} ${n}; fi`;
 
   try {
-    await execFileAsync(
-      'ssh',
-      [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=6',
-        host,
-        'sh',
-        '-c',
-        script,
-      ],
-      { timeout: 10000, env: process.env }
+    await withSshBatchSession(
+      alias,
+      ({ target, sshBin, identityArgs }) =>
+        execFileAsync(
+          sshBin,
+          [
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=6',
+            ...identityArgs,
+            target,
+            'sh',
+            '-c',
+            script,
+          ],
+          { timeout: 10000, env: process.env }
+        ),
+      { useTailscale }
     );
     return {
       ok: true,
@@ -446,10 +492,12 @@ export async function killPidOnRemote(alias, pid, { force = false } = {}) {
 /**
  * Kill listeners on a remote TCP port via SSH (+ sudo -n when available).
  */
-export async function killPortOnRemote(alias, port, { force = false } = {}) {
-  const host = String(alias || '').trim();
+export async function killPortOnRemote(
+  alias,
+  port,
+  { force = false, useTailscale = false } = {}
+) {
   const n = Number(port);
-  if (!host || /[\s;|&$`<>]/.test(host)) throw new Error('Invalid SSH host');
   if (!Number.isInteger(n) || n <= 0 || n > 65535) {
     throw new Error('Invalid port');
   }
@@ -463,19 +511,25 @@ export async function killPortOnRemote(alias, port, { force = false } = {}) {
     `$SUDO kill -${sig} $PIDS; echo "KILLED:$PIDS"`;
 
   try {
-    const { stdout } = await execFileAsync(
-      'ssh',
-      [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=6',
-        host,
-        'sh',
-        '-c',
-        script,
-      ],
-      { timeout: 12000, env: process.env }
+    const { stdout } = await withSshBatchSession(
+      alias,
+      ({ target, sshBin, identityArgs }) =>
+        execFileAsync(
+          sshBin,
+          [
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=6',
+            ...identityArgs,
+            target,
+            'sh',
+            '-c',
+            script,
+          ],
+          { timeout: 12000, env: process.env }
+        ),
+      { useTailscale }
     );
     const text = String(stdout || '');
     if (/NO_LISTENER/.test(text)) {
@@ -506,8 +560,26 @@ export async function killPortOnRemote(alias, port, { force = false } = {}) {
   }
 }
 
-/** Compact remote probe: OS, CPU sample, disk, public IP, memory */
-const REMOTE_SCRIPT = `
+/** Compact remote probe: OS, CPU sample, disk, optional public IP, memory */
+function buildRemoteProbeScript({ includePublicIp = false } = {}) {
+  const publicIpBlock = includePublicIp
+    ? `
+# Public IP (best-effort, short timeouts; cached client-side for 10m)
+for url in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+  if command -v curl >/dev/null 2>&1; then
+    public_ip=\`curl -4 -fsS --max-time 2 "\$url" 2>/dev/null | tr -d '\\r' | head -1\`
+  elif command -v wget >/dev/null 2>&1; then
+    public_ip=\`wget -qO- --timeout=2 "\$url" 2>/dev/null | tr -d '\\r' | head -1\`
+  fi
+  case "\$public_ip" in
+    *[!0-9.]*|"") public_ip= ;;
+    *) break ;;
+  esac
+done
+`
+    : '';
+
+  return `
 set +e
 ${REMOTE_SUDO_SETUP}
 os_name=\`uname -s 2>/dev/null || echo unknown\`
@@ -567,20 +639,7 @@ if [ -r /proc/meminfo ]; then
 elif command -v sysctl >/dev/null 2>&1; then
   ram_total=\`sysctl -n hw.memsize 2>/dev/null || echo 0\`
 fi
-
-# Public IP (best-effort, short timeouts)
-for url in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
-  if command -v curl >/dev/null 2>&1; then
-    public_ip=\`curl -4 -fsS --max-time 2 "\$url" 2>/dev/null | tr -d '\\r' | head -1\`
-  elif command -v wget >/dev/null 2>&1; then
-    public_ip=\`wget -qO- --timeout=2 "\$url" 2>/dev/null | tr -d '\\r' | head -1\`
-  fi
-  case "\$public_ip" in
-    *[!0-9.]*|"") public_ip= ;;
-    *) break ;;
-  esac
-done
-
+${publicIpBlock}
 printf 'OS_NAME=%s\\n' "\$os_name"
 printf 'OS_REL=%s\\n' "\$os_rel"
 printf 'OS_ARCH=%s\\n' "\$os_arch"
@@ -595,10 +654,13 @@ printf 'RAM_FREE=%s\\n' "\$ram_free"
 printf 'PUBLIC_IP=%s\\n' "\$public_ip"
 printf 'SUDO_OK=%s\\n' "\$sudo_ok"
 `;
+}
 
 /** @type {Map<string, { at: number, value: any }>} */
 const remoteCache = new Map();
 const REMOTE_CACHE_MS = 2000;
+/** @type {Map<string, { at: number, value: string }>} */
+const remotePublicIpCache = new Map();
 
 function mapRemotePlatform(osName) {
   const n = String(osName || '').toLowerCase();
@@ -624,67 +686,98 @@ function labelRemoteOs(osName, release) {
 /**
  * Probe remote host via the same SSH config alias used by the session.
  */
-export async function getRemoteSshStats(alias) {
+export async function getRemoteSshStats(
+  alias,
+  { useTailscale = false } = {}
+) {
   const host = String(alias || '').trim();
   if (!host || /[\s;|&$`<>]/.test(host)) {
     throw new Error('Invalid SSH host alias');
   }
 
-  const cached = remoteCache.get(host);
+  const cacheKey = `${host}|${useTailscale ? 'ts' : 'direct'}`;
+  const cached = remoteCache.get(cacheKey);
   if (cached && Date.now() - cached.at < REMOTE_CACHE_MS) {
     return cached.value;
   }
 
   try {
-    const { stdout, stderr } = await execFileAsync(
-      'ssh',
-      [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=6',
-        '-o',
-        'ServerAliveInterval=3',
-        host,
-        'sh',
-        '-c',
-        REMOTE_SCRIPT,
-      ],
-      {
-        timeout: 12000,
-        maxBuffer: 256 * 1024,
-        env: process.env,
-      }
+    const cachedIp = remotePublicIpCache.get(cacheKey);
+    const needPublicIp =
+      !cachedIp || Date.now() - cachedIp.at >= PUBLIC_IP_CACHE_MS;
+    const probeScript = buildRemoteProbeScript({
+      includePublicIp: needPublicIp,
+    });
+
+    const { fields } = await withSshBatchSession(
+      host,
+      async ({ target, sshBin, identityArgs }) => {
+        const res = await execFileAsync(
+          sshBin,
+          [
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=6',
+            '-o',
+            'ServerAliveInterval=3',
+            ...identityArgs,
+            target,
+            'sh',
+            '-c',
+            probeScript,
+          ],
+          {
+            timeout: 12000,
+            maxBuffer: 256 * 1024,
+            env: process.env,
+          }
+        );
+
+        const text = `${res.stdout || ''}\n${res.stderr || ''}`;
+        const parsed = {};
+        for (const line of text.split(/\r?\n/)) {
+          const m = line.match(/^([A-Z_]+)=(.*)$/);
+          if (m) parsed[m[1]] = m[2].trim();
+        }
+
+        if (!parsed.OS_NAME || parsed.OS_NAME === 'unknown') {
+          const retry = await execFileAsync(
+            sshBin,
+            [
+              '-o',
+              'BatchMode=yes',
+              '-o',
+              'ConnectTimeout=6',
+              ...identityArgs,
+              target,
+              'uname -s; uname -r; uname -m; hostname',
+            ],
+            { timeout: 8000, maxBuffer: 64 * 1024, env: process.env }
+          );
+          const parts = String(retry.stdout || '')
+            .trim()
+            .split(/\r?\n/);
+          parsed.OS_NAME = parts[0] || 'unknown';
+          parsed.OS_REL = parts[1] || '';
+          parsed.OS_ARCH = parts[2] || '';
+          parsed.HOST = parts[3] || '';
+        }
+
+        return { fields: parsed };
+      },
+      { useTailscale }
     );
 
-    const text = `${stdout || ''}\n${stderr || ''}`;
-    const fields = {};
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/^([A-Z_]+)=(.*)$/);
-      if (m) fields[m[1]] = m[2].trim();
+    if (needPublicIp) {
+      remotePublicIpCache.set(cacheKey, {
+        at: Date.now(),
+        value: fields.PUBLIC_IP || '',
+      });
     }
-
-    if (!fields.OS_NAME || fields.OS_NAME === 'unknown') {
-      const retry = await execFileAsync(
-        'ssh',
-        [
-          '-o',
-          'BatchMode=yes',
-          '-o',
-          'ConnectTimeout=6',
-          host,
-          'uname -s; uname -r; uname -m; hostname',
-        ],
-        { timeout: 8000, maxBuffer: 64 * 1024, env: process.env }
-      );
-      const parts = String(retry.stdout || '')
-        .trim()
-        .split(/\r?\n/);
-      fields.OS_NAME = parts[0] || 'unknown';
-      fields.OS_REL = parts[1] || '';
-      fields.OS_ARCH = parts[2] || '';
-      fields.HOST = parts[3] || '';
-    }
+    const publicIp = needPublicIp
+      ? fields.PUBLIC_IP || ''
+      : cachedIp?.value || '';
 
     const cpu = Number(fields.CPU_PCT);
     const value = {
@@ -702,13 +795,13 @@ export async function getRemoteSshStats(alias) {
       diskFree: Number(fields.DISK_FREE) || 0,
       ramTotal: Number(fields.RAM_TOTAL) || 0,
       ramFree: Number(fields.RAM_FREE) || 0,
-      publicIp: fields.PUBLIC_IP || '',
+      publicIp,
       cpus: Number(fields.NCPU) || 0,
       sudoOk: fields.SUDO_OK === '1',
       processCount: 0,
       processes: [],
     };
-    remoteCache.set(host, { at: Date.now(), value });
+    remoteCache.set(cacheKey, { at: Date.now(), value });
     return value;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -728,7 +821,7 @@ export async function getRemoteSshStats(alias) {
       processes: [],
       error: `Remote probe failed: ${message.split('\n')[0]}`,
     };
-    remoteCache.set(host, { at: Date.now(), value });
+    remoteCache.set(cacheKey, { at: Date.now(), value });
     return value;
   }
 }

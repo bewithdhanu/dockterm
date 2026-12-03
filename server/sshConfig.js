@@ -86,11 +86,41 @@ function ensureSshDir() {
   }
 }
 
+const MAX_CONFIG_BACKUPS = 5;
+
+function pruneConfigBackups(configPath) {
+  try {
+    const dir = path.dirname(configPath);
+    const prefix = `${path.basename(configPath)}.bak.`;
+    const backups = fs
+      .readdirSync(dir)
+      .filter((name) => name.startsWith(prefix))
+      .sort();
+    if (backups.length <= MAX_CONFIG_BACKUPS) return;
+    const toDelete = backups.slice(0, backups.length - MAX_CONFIG_BACKUPS);
+    for (const name of toDelete) {
+      try {
+        fs.unlinkSync(path.join(dir, name));
+      } catch {
+        /* ignore */
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 function backupConfig() {
   const p = getConfigPath();
   if (!fs.existsSync(p)) return null;
   const bak = `${p}.bak.${Date.now()}`;
   fs.copyFileSync(p, bak);
+  try {
+    fs.chmodSync(bak, 0o600);
+  } catch {
+    /* ignore */
+  }
+  pruneConfigBackups(p);
   return bak;
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LuSearch, LuX } from 'react-icons/lu';
 import { FileManagerPanel } from './FileManagerPanel.jsx';
+import { TailscaleIcon } from './TailscaleIcon.jsx';
 
 const TOP_PROCS = 25;
 
@@ -56,6 +57,7 @@ export function TerminalFooter({
   alive = true,
   sshStatus = null,
   sshHost = null,
+  useTailscale = false,
   cwd = null,
 }) {
   const [statsOpen, setStatsOpen] = useState(false);
@@ -290,6 +292,8 @@ export function TerminalFooter({
     }
   };
 
+  const effectiveTailscale = Boolean(useTailscale || stats?.useTailscale);
+
   return (
     <div
       className={`term-footer ${panelOpen ? 'open' : ''} ${
@@ -306,6 +310,15 @@ export function TerminalFooter({
             <span className="term-footer-dot" />
             {statusLabel}
           </span>
+          {effectiveTailscale && (
+            <span
+              className="term-footer-ts"
+              title="This session is routed through DockTerm Tailscale"
+            >
+              <TailscaleIcon size={11} />
+              Tailscale
+            </span>
+          )}
           <span className="term-footer-io" title="Data in / out">
             <span className="io-in">↓ {formatRate(inRate)}</span>
             <span className="io-out">↑ {formatRate(outRate)}</span>
@@ -356,6 +369,7 @@ export function TerminalFooter({
           <FileManagerPanel
             sshHost={sshHost}
             cwd={effectiveCwd}
+            useTailscale={effectiveTailscale}
           />
         </div>
       )}

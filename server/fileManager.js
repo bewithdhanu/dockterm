@@ -2,14 +2,10 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import { randomBytes } from 'crypto';
-import {
-  prepareIdentityForAlias,
-  sshIdentityArgs,
-} from './sshSessionIdentity.js';
-import { resolveSshConnectTarget } from './sshConfig.js';
+import { withSshBatchSession } from './sshSessionIdentity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,59 +55,49 @@ function shellQuote(s) {
  * @param {string} alias
  * @param {string | string[]} remote
  */
-async function sshExec(alias, remote, { timeout = 60000 } = {}) {
-  const target = resolveSshConnectTarget(alias);
-  let prepared = null;
-  try {
-    prepared = prepareIdentityForAlias(target);
-  } catch {
-    prepared = null;
-  }
-  const sshBin =
-    os.platform() === 'win32'
-      ? 'ssh'
-      : fs.existsSync('/usr/bin/ssh')
-        ? '/usr/bin/ssh'
-        : 'ssh';
-
+async function sshExec(
+  alias,
+  remote,
+  { timeout = 60000, useTailscale = false } = {}
+) {
   const remoteArgv = Array.isArray(remote)
     ? remote
     : ['sh', '-c', String(remote)];
 
-  const args = [
-    '-o',
-    'BatchMode=yes',
-    '-o',
-    'ConnectTimeout=12',
-    '-o',
-    'ConnectionAttempts=1',
-    ...sshIdentityArgs(prepared?.path),
-    target,
-    ...remoteArgv,
-  ];
-  try {
-    const { stdout, stderr } = await execFileAsync(sshBin, args, {
-      timeout,
-      maxBuffer: 12 * 1024 * 1024,
-      env: process.env,
-      encoding: 'utf8',
-    });
-    return { stdout: String(stdout || ''), stderr: String(stderr || '') };
-  } catch (err) {
-    const msg =
-      (err && err.stderr && String(err.stderr).trim()) ||
-      (err && err.stdout && String(err.stdout).trim()) ||
-      (err instanceof Error ? err.message : String(err));
-    throw new Error(
-      msg.split('\n').filter(Boolean).pop() || 'SSH command failed'
-    );
-  } finally {
-    try {
-      prepared?.cleanup?.();
-    } catch {
-      /* ignore */
-    }
-  }
+  return withSshBatchSession(
+    alias,
+    async ({ target, sshBin, identityArgs }) => {
+      const args = [
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=12',
+        '-o',
+        'ConnectionAttempts=1',
+        ...identityArgs,
+        target,
+        ...remoteArgv,
+      ];
+      try {
+        const { stdout, stderr } = await execFileAsync(sshBin, args, {
+          timeout,
+          maxBuffer: 12 * 1024 * 1024,
+          env: process.env,
+          encoding: 'utf8',
+        });
+        return { stdout: String(stdout || ''), stderr: String(stderr || '') };
+      } catch (err) {
+        const msg =
+          (err && err.stderr && String(err.stderr).trim()) ||
+          (err && err.stdout && String(err.stdout).trim()) ||
+          (err instanceof Error ? err.message : String(err));
+        throw new Error(
+          msg.split('\n').filter(Boolean).pop() || 'SSH command failed'
+        );
+      }
+    },
+    { useTailscale }
+  );
 }
 
 /**
@@ -228,24 +214,26 @@ async function listLocal(dirPath) {
   return out;
 }
 
-async function listRemote(alias, dirPath) {
+async function listRemote(alias, dirPath, sshOpts = {}) {
   const root = assertSafePath(dirPath);
   const { stdout } = await sshExec(alias, remoteListScript(root), {
     timeout: 45000,
+    ...sshOpts,
   });
   return parseRemoteList(stdout, root);
 }
 
-async function expandRemotePath(alias, p) {
+async function expandRemotePath(alias, p, sshOpts = {}) {
   const raw = String(p || '').trim();
   if (!raw || raw === 'null' || raw === 'undefined') {
-    return expandRemotePath(alias, '~');
+    return expandRemotePath(alias, '~', sshOpts);
   }
   if (raw !== '~' && !raw.startsWith('~/')) return raw;
   // Prefer shell HOME (works when printenv is missing); avoid empty cd.
   const { stdout } = await sshExec(
     alias,
-    'h=$(printenv HOME 2>/dev/null || true); [ -n "$h" ] || h=$HOME; [ -n "$h" ] || h=/; printf %s "$h"'
+    'h=$(printenv HOME 2>/dev/null || true); [ -n "$h" ] || h=$HOME; [ -n "$h" ] || h=/; printf %s "$h"',
+    sshOpts
   );
   const home = stdout.trim().replace(/\/+$/, '') || '/';
   if (raw === '~') return home;
@@ -253,8 +241,8 @@ async function expandRemotePath(alias, p) {
 }
 
 /** Expand ~ on remote paths before any mutating op. */
-async function resolveRemotePath(alias, p) {
-  return expandRemotePath(alias, assertSafePath(p || '~'));
+async function resolveRemotePath(alias, p, sshOpts = {}) {
+  return expandRemotePath(alias, assertSafePath(p || '~'), sshOpts);
 }
 
 async function isWritableLocal(dir) {
@@ -266,11 +254,12 @@ async function isWritableLocal(dir) {
   }
 }
 
-async function isWritableRemote(alias, dir) {
+async function isWritableRemote(alias, dir, sshOpts = {}) {
   try {
     const { stdout } = await sshExec(
       alias,
-      `if [ -d ${shellQuote(dir)} ] && [ -w ${shellQuote(dir)} ]; then printf y; else printf n; fi`
+      `if [ -d ${shellQuote(dir)} ] && [ -w ${shellQuote(dir)} ]; then printf y; else printf n; fi`,
+      sshOpts
     );
     return stdout.trim() === 'y';
   } catch {
@@ -278,13 +267,14 @@ async function isWritableRemote(alias, dir) {
   }
 }
 
-export async function fmList({ sshHost, path: dirPath }) {
+export async function fmList({ sshHost, path: dirPath, useTailscale = false }) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const p = assertSafePath(dirPath || (sshHost ? '~' : os.homedir()));
   if (sshHost) {
-    const remotePath = await expandRemotePath(sshHost, p);
+    const remotePath = await expandRemotePath(sshHost, p, sshOpts);
     const [entries, writable] = await Promise.all([
-      listRemote(sshHost, remotePath),
-      isWritableRemote(sshHost, remotePath),
+      listRemote(sshHost, remotePath, sshOpts),
+      isWritableRemote(sshHost, remotePath, sshOpts),
     ]);
     return { path: remotePath, entries, writable };
   }
@@ -299,14 +289,20 @@ export async function fmList({ sshHost, path: dirPath }) {
   return { path: resolved, entries, writable };
 }
 
-export async function fmMkdir({ sshHost, path: parent, name }) {
+export async function fmMkdir({
+  sshHost,
+  path: parent,
+  name,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const n = String(name || '').trim();
   if (!n || n.includes('/') || n.includes('\\') || n === '.' || n === '..') {
     throw new Error('Invalid folder name');
   }
   if (sshHost) {
-    const dest = joinPath(await resolveRemotePath(sshHost, parent), n);
-    await sshExec(sshHost, `mkdir -p -- ${shellQuote(dest)}`);
+    const dest = joinPath(await resolveRemotePath(sshHost, parent, sshOpts), n);
+    await sshExec(sshHost, `mkdir -p -- ${shellQuote(dest)}`, sshOpts);
     return { path: dest };
   }
   const dest = joinPath(assertSafePath(parent), n);
@@ -314,16 +310,23 @@ export async function fmMkdir({ sshHost, path: parent, name }) {
   return { path: dest };
 }
 
-export async function fmCreateFile({ sshHost, path: parent, name }) {
+export async function fmCreateFile({
+  sshHost,
+  path: parent,
+  name,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const n = String(name || '').trim();
   if (!n || n.includes('/') || n.includes('\\') || n === '.' || n === '..') {
     throw new Error('Invalid file name');
   }
   if (sshHost) {
-    const dest = joinPath(await resolveRemotePath(sshHost, parent), n);
+    const dest = joinPath(await resolveRemotePath(sshHost, parent, sshOpts), n);
     await sshExec(
       sshHost,
-      `set -e; if [ -e ${shellQuote(dest)} ]; then echo EXISTS; exit 1; fi; : > ${shellQuote(dest)}`
+      `set -e; if [ -e ${shellQuote(dest)} ]; then echo EXISTS; exit 1; fi; : > ${shellQuote(dest)}`,
+      sshOpts
     );
     return { path: dest };
   }
@@ -333,15 +336,25 @@ export async function fmCreateFile({ sshHost, path: parent, name }) {
   return { path: dest };
 }
 
-export async function fmRename({ sshHost, path: from, newName }) {
+export async function fmRename({
+  sshHost,
+  path: from,
+  newName,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const n = String(newName || '').trim();
   if (!n || n.includes('/') || n.includes('\\')) {
     throw new Error('Invalid name');
   }
   if (sshHost) {
-    const src = await resolveRemotePath(sshHost, from);
+    const src = await resolveRemotePath(sshHost, from, sshOpts);
     const dest = joinPath(parentPath(src), n);
-    await sshExec(sshHost, `mv -- ${shellQuote(src)} ${shellQuote(dest)}`);
+    await sshExec(
+      sshHost,
+      `mv -- ${shellQuote(src)} ${shellQuote(dest)}`,
+      sshOpts
+    );
     return { path: dest };
   }
   const src = assertSafePath(from);
@@ -350,18 +363,19 @@ export async function fmRename({ sshHost, path: from, newName }) {
   return { path: dest };
 }
 
-export async function fmDelete({ sshHost, paths }) {
+export async function fmDelete({ sshHost, paths, useTailscale = false }) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const list = paths || [];
   if (!list.length) throw new Error('Nothing to delete');
   if (sshHost) {
     const resolved = [];
     for (const p of list) {
-      const rp = await resolveRemotePath(sshHost, p);
+      const rp = await resolveRemotePath(sshHost, p, sshOpts);
       if (rp === '/') throw new Error('Refusing to delete root');
       resolved.push(rp);
     }
     const args = resolved.map(shellQuote).join(' ');
-    await sshExec(sshHost, `rm -rf -- ${args}`);
+    await sshExec(sshHost, `rm -rf -- ${args}`, sshOpts);
     return { ok: true };
   }
   const localList = list.map(assertSafePath);
@@ -376,16 +390,19 @@ export async function fmDelete({ sshHost, paths }) {
   return { ok: true };
 }
 
-export async function fmChmod({ sshHost, paths, mode }) {
+export async function fmChmod({ sshHost, paths, mode, useTailscale = false }) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const m = String(mode || '').trim();
   if (!/^[0-7]{3,4}$/.test(m)) throw new Error('Mode must be octal like 644 or 755');
   const list = paths || [];
   if (!list.length) throw new Error('Nothing to chmod');
   if (sshHost) {
     const resolved = [];
-    for (const p of list) resolved.push(await resolveRemotePath(sshHost, p));
+    for (const p of list) {
+      resolved.push(await resolveRemotePath(sshHost, p, sshOpts));
+    }
     const args = resolved.map(shellQuote).join(' ');
-    await sshExec(sshHost, `chmod ${m} -- ${args}`);
+    await sshExec(sshHost, `chmod ${m} -- ${args}`, sshOpts);
     return { ok: true };
   }
   const localList = list.map(assertSafePath);
@@ -396,21 +413,33 @@ export async function fmChmod({ sshHost, paths, mode }) {
   return { ok: true };
 }
 
-export async function fmPaste({ sshHost, paths, destination, operation }) {
+export async function fmPaste({
+  sshHost,
+  paths,
+  destination,
+  operation,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const list = paths || [];
   if (!list.length) throw new Error('Nothing to paste');
   const op = operation === 'move' ? 'move' : 'copy';
   if (sshHost) {
-    const destDir = await resolveRemotePath(sshHost, destination);
+    const destDir = await resolveRemotePath(sshHost, destination, sshOpts);
     for (const item of list) {
-      const src = await resolveRemotePath(sshHost, item);
+      const src = await resolveRemotePath(sshHost, item, sshOpts);
       const dest = joinPath(destDir, basename(src));
       if (op === 'move') {
-        await sshExec(sshHost, `mv -- ${shellQuote(src)} ${shellQuote(dest)}`);
+        await sshExec(
+          sshHost,
+          `mv -- ${shellQuote(src)} ${shellQuote(dest)}`,
+          sshOpts
+        );
       } else {
         await sshExec(
           sshHost,
-          `cp -a -- ${shellQuote(src)} ${shellQuote(dest)}`
+          `cp -a -- ${shellQuote(src)} ${shellQuote(dest)}`,
+          sshOpts
         );
       }
     }
@@ -440,7 +469,9 @@ export async function fmArchive({
   destinationDir,
   format,
   archiveName,
+  useTailscale = false,
 }) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const listIn = paths || [];
   if (!listIn.length) throw new Error('Select files to archive');
   const fmt = format === 'zip' ? 'zip' : 'tar.gz';
@@ -452,8 +483,8 @@ export async function fmArchive({
 
   if (sshHost) {
     const list = [];
-    for (const p of listIn) list.push(await resolveRemotePath(sshHost, p));
-    const dir = await resolveRemotePath(sshHost, destinationDir);
+    for (const p of listIn) list.push(await resolveRemotePath(sshHost, p, sshOpts));
+    const dir = await resolveRemotePath(sshHost, destinationDir, sshOpts);
     const outPath = joinPath(dir, fileName);
     const parent = parentPath(list[0]);
     for (const p of list) {
@@ -465,12 +496,14 @@ export async function fmArchive({
     if (fmt === 'zip') {
       await sshExec(
         sshHost,
-        `cd -- ${shellQuote(parent)} && zip -r ${shellQuote(outPath)} ${names}`
+        `cd -- ${shellQuote(parent)} && zip -r ${shellQuote(outPath)} ${names}`,
+        sshOpts
       );
     } else {
       await sshExec(
         sshHost,
-        `cd -- ${shellQuote(parent)} && tar -czf ${shellQuote(outPath)} ${names}`
+        `cd -- ${shellQuote(parent)} && tar -czf ${shellQuote(outPath)} ${names}`,
+        sshOpts
       );
     }
     return { path: outPath, name: fileName };
@@ -505,7 +538,9 @@ export async function fmExtract({
   archivePath,
   mode,
   destinationDir,
+  useTailscale = false,
 }) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const lower = String(archivePath || '').toLowerCase();
   const isZip = lower.endsWith('.zip');
   const isTar =
@@ -517,10 +552,11 @@ export async function fmExtract({
   }
 
   if (sshHost) {
-    const src = await resolveRemotePath(sshHost, archivePath);
+    const src = await resolveRemotePath(sshHost, archivePath, sshOpts);
     let dest = await resolveRemotePath(
       sshHost,
-      destinationDir || parentPath(src)
+      destinationDir || parentPath(src),
+      sshOpts
     );
     if (mode === 'folder') {
       const folderName = basename(src).replace(
@@ -531,17 +567,19 @@ export async function fmExtract({
         dest,
         folderName || `extract-${randomBytes(3).toString('hex')}`
       );
-      await sshExec(sshHost, `mkdir -p -- ${shellQuote(dest)}`);
+      await sshExec(sshHost, `mkdir -p -- ${shellQuote(dest)}`, sshOpts);
     }
     if (isZip) {
       await sshExec(
         sshHost,
-        `unzip -o ${shellQuote(src)} -d ${shellQuote(dest)}`
+        `unzip -o ${shellQuote(src)} -d ${shellQuote(dest)}`,
+        sshOpts
       );
     } else {
       await sshExec(
         sshHost,
-        `tar -xzf ${shellQuote(src)} -C ${shellQuote(dest)}`
+        `tar -xzf ${shellQuote(src)} -C ${shellQuote(dest)}`,
+        sshOpts
       );
     }
     return { path: dest };
@@ -568,33 +606,6 @@ export async function fmExtract({
 
 const FM_TRANSFER_MAX = 32 * 1024 * 1024; // ponytail: 32MB ceiling; stream/SFTP later
 
-async function withSshIdentity(alias, fn) {
-  const target = resolveSshConnectTarget(alias);
-  let prepared = null;
-  try {
-    prepared = prepareIdentityForAlias(target);
-  } catch {
-    prepared = null;
-  }
-  try {
-    return await fn(target, prepared?.path || null);
-  } finally {
-    try {
-      prepared?.cleanup?.();
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-function scpBin() {
-  return os.platform() === 'win32'
-    ? 'scp'
-    : fs.existsSync('/usr/bin/scp')
-      ? '/usr/bin/scp'
-      : 'scp';
-}
-
 function transferError(err, dest) {
   const raw = [
     err && err.stderr,
@@ -604,6 +615,12 @@ function transferError(err, dest) {
     .map((s) => String(s || '').trim())
     .filter(Boolean)
     .join('\n');
+  if (/IS_DIRECTORY/i.test(raw)) {
+    return new Error('Select a file to download');
+  }
+  if (/FILE_TOO_LARGE/i.test(raw)) {
+    return new Error('File too large (max 32 MB)');
+  }
   if (/Permission denied/i.test(raw)) {
     return new Error(
       `Permission denied: ${dest}. Use a folder your SSH user can write, or fix directory permissions on the server.`
@@ -621,54 +638,136 @@ function transferError(err, dest) {
   return new Error(last || 'Transfer failed');
 }
 
-export async function fmDownload({ sshHost, path: filePath }) {
+/**
+ * Stream a binary download or upload over SSH with strict shell quoting
+ * (avoids scp space/metacharacter escaping issues and local temp files).
+ */
+async function sshBinaryStream(
+  alias,
+  remoteCmd,
+  {
+    stdinBuffer = null,
+    maxBytes = FM_TRANSFER_MAX,
+    timeout = 120000,
+    useTailscale = false,
+  } = {}
+) {
+  return withSshBatchSession(
+    alias,
+    ({ target, sshBin, identityArgs }) => {
+      return new Promise((resolve, reject) => {
+        const args = [
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'ConnectTimeout=12',
+          '-o',
+          'ConnectionAttempts=1',
+          ...identityArgs,
+          target,
+          'sh',
+          '-c',
+          remoteCmd,
+        ];
+        const child = spawn(sshBin, args, {
+          stdio: ['pipe', 'pipe', 'pipe'],
+          env: process.env,
+        });
+
+        const chunks = [];
+        const errChunks = [];
+        let total = 0;
+        let settled = false;
+
+        const finish = (err, buf) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve(buf);
+        };
+
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            /* ignore */
+          }
+          finish(new Error('Transfer timed out'));
+        }, timeout);
+
+        child.stdout.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > maxBytes) {
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              /* ignore */
+            }
+            finish(new Error('FILE_TOO_LARGE'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+
+        child.stderr.on('data', (chunk) => {
+          errChunks.push(chunk);
+        });
+
+        child.on('error', (err) => finish(err));
+
+        child.on('close', (code) => {
+          if (settled) return;
+          const stderr = Buffer.concat(errChunks).toString('utf8').trim();
+          if (code !== 0) {
+            const e = new Error(stderr || `SSH transfer exited with code ${code}`);
+            e.stderr = stderr;
+            finish(e);
+            return;
+          }
+          finish(null, Buffer.concat(chunks));
+        });
+
+        child.stdin.on('error', () => {
+          /* EPIPE if remote closes early; handled in close event */
+        });
+        if (stdinBuffer) {
+          child.stdin.end(stdinBuffer);
+        } else {
+          child.stdin.end();
+        }
+      });
+    },
+    { useTailscale }
+  );
+}
+
+export async function fmDownload({
+  sshHost,
+  path: filePath,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const src = sshHost
-    ? await resolveRemotePath(sshHost, filePath)
+    ? await resolveRemotePath(sshHost, filePath, sshOpts)
     : assertSafePath(filePath);
   const name = basename(src);
 
   if (sshHost) {
-    const tmp = path.join(
-      os.tmpdir(),
-      `dockterm-dl-${randomBytes(6).toString('hex')}`
-    );
+    const q = shellQuote(src);
+    const remoteCmd = `set -e; if [ -d ${q} ]; then echo IS_DIRECTORY >&2; exit 2; fi; cat -- ${q}`;
     try {
-      await withSshIdentity(sshHost, async (target, idPath) => {
-        try {
-          await execFileAsync(
-            scpBin(),
-            [
-              '-o',
-              'BatchMode=yes',
-              '-o',
-              'ConnectTimeout=12',
-              ...sshIdentityArgs(idPath),
-              `${target}:${src}`,
-              tmp,
-            ],
-            { timeout: 120000, maxBuffer: 2 * 1024 * 1024 }
-          );
-        } catch (err) {
-          throw transferError(err, src);
-        }
+      const buf = await sshBinaryStream(sshHost, remoteCmd, {
+        maxBytes: FM_TRANSFER_MAX,
+        ...sshOpts,
       });
-      const st = await fsp.stat(tmp);
-      if (st.isDirectory()) throw new Error('Select a file to download');
-      if (st.size > FM_TRANSFER_MAX) {
-        throw new Error('File too large (max 32 MB)');
-      }
-      const buf = await fsp.readFile(tmp);
       return {
         name,
         size: buf.length,
         contentBase64: buf.toString('base64'),
       };
-    } finally {
-      try {
-        await fsp.unlink(tmp);
-      } catch {
-        /* ignore */
-      }
+    } catch (err) {
+      throw transferError(err, src);
     }
   }
 
@@ -681,7 +780,14 @@ export async function fmDownload({ sshHost, path: filePath }) {
   return { name, size: buf.length, contentBase64: buf.toString('base64') };
 }
 
-export async function fmUpload({ sshHost, path: destDir, name, contentBase64 }) {
+export async function fmUpload({
+  sshHost,
+  path: destDir,
+  name,
+  contentBase64,
+  useTailscale = false,
+}) {
+  const sshOpts = { useTailscale: Boolean(useTailscale) };
   const n = String(name || '').trim();
   if (!n || n.includes('/') || n.includes('\\') || n === '.' || n === '..') {
     throw new Error('Invalid file name');
@@ -698,44 +804,22 @@ export async function fmUpload({ sshHost, path: destDir, name, contentBase64 }) 
   }
 
   if (sshHost) {
-    const dir = await resolveRemotePath(sshHost, destDir);
-    if (!(await isWritableRemote(sshHost, dir))) {
+    const dir = await resolveRemotePath(sshHost, destDir, sshOpts);
+    if (!(await isWritableRemote(sshHost, dir, sshOpts))) {
       throw new Error(
         `Permission denied: cannot write to ${dir}. Choose a writable folder (e.g. your home directory).`
       );
     }
     const dest = joinPath(dir, n);
-    const tmp = path.join(
-      os.tmpdir(),
-      `dockterm-ul-${randomBytes(6).toString('hex')}`
-    );
+    const remoteCmd = `cat > ${shellQuote(dest)}`;
     try {
-      await fsp.writeFile(tmp, buf, { mode: 0o600 });
-      await withSshIdentity(sshHost, async (target, idPath) => {
-        try {
-          await execFileAsync(
-            scpBin(),
-            [
-              '-o',
-              'BatchMode=yes',
-              '-o',
-              'ConnectTimeout=12',
-              ...sshIdentityArgs(idPath),
-              tmp,
-              `${target}:${dest}`,
-            ],
-            { timeout: 120000, maxBuffer: 2 * 1024 * 1024 }
-          );
-        } catch (err) {
-          throw transferError(err, dest);
-        }
+      await sshBinaryStream(sshHost, remoteCmd, {
+        stdinBuffer: buf,
+        maxBytes: 1024 * 1024,
+        ...sshOpts,
       });
-    } finally {
-      try {
-        await fsp.unlink(tmp);
-      } catch {
-        /* ignore */
-      }
+    } catch (err) {
+      throw transferError(err, dest);
     }
     return { path: dest, name: n, size: buf.length };
   }

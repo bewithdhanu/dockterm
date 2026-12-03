@@ -5,6 +5,7 @@ import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
 import { nextCopyAlias } from './useSshHosts.js';
 import { MarqueeBox, useMarqueeSelect } from './useMarqueeSelect.jsx';
+import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
 
 function hostMeta(host) {
   const user = host.user ? `${host.user}@` : '';
@@ -37,6 +38,8 @@ export function HostsView({
 
   const [query, setQuery] = useState('');
   const [ctxMenu, setCtxMenu] = useState(null);
+  const tsStatus = useTailscaleStatus();
+  const tsReady = Boolean(tsStatus?.routingActive);
   const gridWrapRef = useRef(null);
   const { selectedIds, selectOnly, toggle, box } = useMarqueeSelect({
     containerRef: gridWrapRef,
@@ -52,23 +55,23 @@ export function HostsView({
 
   const hostOs = (alias) => hostOsByAlias?.[alias] || null;
 
-  const connect = (host) => {
+  const connect = (host, { useTailscale = false } = {}) => {
     markRecent(host.alias);
-    onConnect?.(host);
+    onConnect?.(host, { useTailscale });
   };
 
-  const tryConnectQuery = () => {
+  const tryConnectQuery = ({ useTailscale = false } = {}) => {
     const q = query.trim();
     if (!q) return;
     const exact = hosts.find(
       (h) => h.alias.toLowerCase() === q.toLowerCase()
     );
     if (exact) {
-      connect(exact);
+      connect(exact, { useTailscale });
       return;
     }
     if (list[0]) {
-      connect(list[0]);
+      connect(list[0], { useTailscale });
       return;
     }
     alert('No matching host. Add it with New Host, or pick a card.');
@@ -100,6 +103,14 @@ export function HostsView({
     const host = ctxMenu?.host;
     setCtxMenu(null);
     if (!host) return;
+    if (actionId === 'connect') {
+      connect(host, { useTailscale: false });
+      return;
+    }
+    if (actionId === 'connect-ts') {
+      connect(host, { useTailscale: true });
+      return;
+    }
     if (actionId === 'edit') {
       if (!host.editable) {
         alert(
@@ -136,13 +147,29 @@ export function HostsView({
               if (e.key === 'Enter') tryConnectQuery();
             }}
           />
-          <button
-            type="button"
-            className="hosts-connect-btn"
-            onClick={tryConnectQuery}
-          >
-            Connect
-          </button>
+          <div className="ts-split-btn hosts-connect-split">
+            <button
+              type="button"
+              className="hosts-connect-btn"
+              onClick={() => tryConnectQuery({ useTailscale: false })}
+              title="Connect directly (without Tailscale)"
+            >
+              Connect
+            </button>
+            <button
+              type="button"
+              className={`ts-inner-btn hosts-connect-ts ${tsReady ? 'ready' : ''}`}
+              title={
+                tsReady
+                  ? 'Connect via Tailscale'
+                  : 'Connect via Tailscale (connects Tailscale first)'
+              }
+              aria-label="Connect via Tailscale"
+              onClick={() => tryConnectQuery({ useTailscale: true })}
+            >
+              <TailscaleIcon size={13} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -155,13 +182,29 @@ export function HostsView({
           >
             New Host
           </button>
-          <button
-            type="button"
-            className="hosts-tool-btn"
-            onClick={() => onOpenTerminal?.()}
-          >
-            Terminal
-          </button>
+          <div className="ts-split-btn">
+            <button
+              type="button"
+              className="hosts-tool-btn ts-split-main"
+              onClick={() => onOpenTerminal?.({ useTailscale: false })}
+              title="New local terminal (direct)"
+            >
+              Terminal
+            </button>
+            <button
+              type="button"
+              className={`hosts-tool-btn ts-split-ts ${tsReady ? 'ready' : ''}`}
+              title={
+                tsReady
+                  ? 'New local terminal via Tailscale'
+                  : 'New local terminal via Tailscale (connects Tailscale first)'
+              }
+              aria-label="New local terminal via Tailscale"
+              onClick={() => onOpenTerminal?.({ useTailscale: true })}
+            >
+              <TailscaleIcon size={13} />
+            </button>
+          </div>
           <button
             type="button"
             className="hosts-tool-btn"
@@ -247,6 +290,24 @@ export function HostsView({
                   <div className="host-card-actions">
                     <button
                       type="button"
+                      className={`host-card-ts ${tsReady ? 'ready' : ''}`}
+                      title={
+                        tsReady
+                          ? `Connect to ${host.alias} via Tailscale`
+                          : `Connect to ${host.alias} via Tailscale (connects Tailscale first)`
+                      }
+                      aria-label={`Connect to ${host.alias} via Tailscale`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        selectOnly(host.alias);
+                        connect(host, { useTailscale: true });
+                      }}
+                    >
+                      <TailscaleIcon size={14} />
+                    </button>
+                    <button
+                      type="button"
                       className="host-card-menu"
                       title="Edit"
                       aria-label={`Edit ${host.alias}`}
@@ -270,6 +331,9 @@ export function HostsView({
           x={ctxMenu.x}
           y={ctxMenu.y}
           items={[
+            { id: 'connect', label: 'Connect (Direct)' },
+            { id: 'connect-ts', label: 'Connect with Tailscale' },
+            { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },
             { separator: true },

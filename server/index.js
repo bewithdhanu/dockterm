@@ -6,7 +6,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { randomUUID } from 'crypto';
+import { randomUUID, timingSafeEqual } from 'crypto';
 import { execFileSync } from 'child_process';
 import { listSshHosts, readRawConfig, writeRawConfig, upsertHost, deleteHost, getConfigPath, resolveSshConnectTarget, findSshHost } from './sshConfig.js';
 import {
@@ -26,7 +26,21 @@ import {
   killCommandForPty,
   killPortCommandForPty,
   platformInfo,
+  invalidatePublicIpCache,
 } from './sessionStats.js';
+import {
+  getTailscaleStatus,
+  toggleTailscale,
+  connectTailscale,
+  disconnectTailscale,
+  logoutTailscale,
+  setTailscaleExitNode,
+  getTailscaleSshProxyArgs,
+  getTailscalePtyEnv,
+  initTailscaleOnStartup,
+  stopTailscaleSync,
+  onTailscaleStateChange,
+} from './tailscale.js';
 import {
   fmList,
   fmMkdir,
@@ -65,9 +79,132 @@ const root = process.env.DOCKTERM_ROOT || path.join(__dirname, '..');
 const PORT = process.env.PORT || 3001;
 const isProd = process.env.NODE_ENV === 'production';
 
+const AUTH_TOKEN = process.env.DOCKTERM_AUTH_TOKEN
+  ? String(process.env.DOCKTERM_AUTH_TOKEN)
+  : '';
+const AUTH_COOKIE_NAME = 'dockterm_token';
+let boundServerPort = null;
+
+function timingSafeMatch(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function parseCookie(cookieHeader, name) {
+  const raw = String(cookieHeader || '');
+  if (!raw) return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function isLocalHostname(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]') {
+    return true;
+  }
+  const configured = String(process.env.HOST || '').trim().toLowerCase();
+  if (configured && configured !== '0.0.0.0' && configured !== '::') {
+    return h === configured;
+  }
+  return false;
+}
+
+function isAllowedHostHeader(hostHeader) {
+  const raw = String(hostHeader || '').trim();
+  if (!raw) return false;
+  try {
+    const u = new URL(`http://${raw}`);
+    return isLocalHostname(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedOriginHeader(originHeader) {
+  if (!originHeader) return true;
+  try {
+    const u = new URL(String(originHeader));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (!isLocalHostname(u.hostname)) return false;
+    if (isProd && boundServerPort != null) {
+      const originPort = u.port || (u.protocol === 'https:' ? '443' : '80');
+      if (originPort !== String(boundServerPort)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasValidAuth(req) {
+  if (!AUTH_TOKEN) return true;
+  const headerToken = req.headers?.['x-dockterm-token'];
+  if (typeof headerToken === 'string' && timingSafeMatch(headerToken, AUTH_TOKEN)) {
+    return true;
+  }
+  const cookieToken = parseCookie(req.headers?.cookie, AUTH_COOKIE_NAME);
+  if (cookieToken && timingSafeMatch(cookieToken, AUTH_TOKEN)) {
+    return true;
+  }
+  return false;
+}
+
 const app = express();
 const server = createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({
+  server,
+  path: '/ws',
+  verifyClient: ({ req }, done) => {
+    if (!isAllowedHostHeader(req.headers.host) || !isAllowedOriginHeader(req.headers.origin)) {
+      done(false, 403, 'Forbidden');
+      return;
+    }
+    if (!hasValidAuth(req)) {
+      done(false, 401, 'Unauthorized');
+      return;
+    }
+    done(true);
+  },
+});
+
+app.use((req, res, next) => {
+  if (!isAllowedHostHeader(req.headers.host)) {
+    return res.status(403).json({ error: 'Forbidden host' });
+  }
+  next();
+});
+
+app.get('/api/health', (req, res) => {
+  res.json({
+    ok: true,
+    app: 'dockterm',
+    authRequired: Boolean(AUTH_TOKEN),
+    authenticated: hasValidAuth(req),
+  });
+});
+
+app.use('/api', (req, res, next) => {
+  if (!isAllowedOriginHeader(req.headers.origin)) {
+    return res.status(403).json({ error: 'Forbidden origin' });
+  }
+  if (!hasValidAuth(req)) {
+    return res.status(401).json({ error: 'Unauthorized' });
+  }
+  next();
+});
 
 app.use(express.json({ limit: '48mb' }));
 
@@ -267,6 +404,77 @@ app.delete('/api/snippets/:id', (req, res) => {
   }
 });
 
+// App-isolated Tailscale (userspace networking + exit node) endpoints
+onTailscaleStateChange(() => {
+  invalidatePublicIpCache();
+});
+
+app.get('/api/tailscale/status', async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await getTailscaleStatus()) });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/tailscale/toggle', async (req, res) => {
+  try {
+    const enabled = Boolean(req.body?.enabled);
+    const status = await toggleTailscale(enabled);
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/tailscale/connect', async (req, res) => {
+  try {
+    const authKey =
+      typeof req.body?.authKey === 'string' ? req.body.authKey : undefined;
+    const exitNode =
+      req.body && 'exitNode' in req.body ? req.body.exitNode : undefined;
+    const status = await connectTailscale({ authKey, exitNode });
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/tailscale/disconnect', async (_req, res) => {
+  try {
+    const status = await disconnectTailscale();
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/tailscale/logout', async (_req, res) => {
+  try {
+    const status = await logoutTailscale();
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/tailscale/exit-node', async (req, res) => {
+  try {
+    const exitNode =
+      typeof req.body?.exitNode === 'string' ? req.body.exitNode : null;
+    const status = await setTailscaleExitNode(exitNode);
+    res.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
 const shellCandidates =
   os.platform() === 'win32'
     ? [process.env.SHELL, 'powershell.exe', 'cmd.exe'].filter(Boolean)
@@ -350,9 +558,10 @@ function byteLen(data) {
   return String(data).length;
 }
 
-function ptyEnv() {
+function ptyEnv({ useTailscale = false } = {}) {
   return {
     ...process.env,
+    ...getTailscalePtyEnv({ useTailscale }),
     TERM: 'xterm-256color',
     COLORTERM: 'truecolor',
     // Prevent macOS zsh from printing "Restored session: …" on every PTY spawn.
@@ -389,7 +598,7 @@ function clearStalePyenvRehashLock() {
   }
 }
 
-function createPty(cols = 80, rows = 24, { cwd } = {}) {
+function createPty(cols = 80, rows = 24, { cwd, useTailscale = false } = {}) {
   const shells = listShells();
   if (shells.length === 0) {
     throw new Error(
@@ -399,6 +608,7 @@ function createPty(cols = 80, rows = 24, { cwd } = {}) {
 
   clearStalePyenvRehashLock();
 
+  const env = ptyEnv({ useTailscale });
   const startCwd = resolveExistingCwd(cwd) || os.homedir();
   // Non-login interactive shells only — login shells (-l) trigger zsh session restore spam.
   const argSets = [[]];
@@ -414,13 +624,16 @@ function createPty(cols = 80, rows = 24, { cwd } = {}) {
           cols,
           rows,
           cwd: startCwd,
-          env: ptyEnv(),
+          env,
         });
         term.__shellPath = shell;
         term.__kind = 'shell';
         term.__cwd = startCwd;
+        term.__useTailscale = Boolean(useTailscale);
         console.log(
-          `PTY spawned: ${shell} args=${JSON.stringify(args)} cwd=${startCwd}`,
+          `PTY spawned: ${shell} args=${JSON.stringify(args)} cwd=${startCwd}${
+            useTailscale ? ' (tailscale)' : ''
+          }`,
         );
         return term;
       } catch (err) {
@@ -466,7 +679,12 @@ function releasePtyExtras(term) {
   term.__savedPassword = null;
 }
 
-function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
+function createSshPty(
+  hostAlias,
+  cols = 80,
+  rows = 24,
+  { remoteCwd, useTailscale = false } = {}
+) {
   const requested = String(hostAlias || '').trim();
   if (!requested) {
     throw new Error('Invalid SSH host alias');
@@ -509,6 +727,7 @@ function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
     }
   }
 
+  const tailscaleArgs = getTailscaleSshProxyArgs({ useTailscale });
   const args = [
     '-o',
     'LogLevel=INFO',
@@ -518,6 +737,7 @@ function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
     'ConnectTimeout=30',
     '-o',
     'ConnectionAttempts=1',
+    ...tailscaleArgs,
     ...(passwordAuth ? sshPasswordArgs() : sshIdentityArgs(identityPath)),
     alias,
   ];
@@ -531,7 +751,7 @@ function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
       cols,
       rows,
       cwd: os.homedir(),
-      env: ptyEnv(),
+      env: ptyEnv({ useTailscale: false }),
     });
   } catch (err) {
     try {
@@ -546,6 +766,7 @@ function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
   term.__kind = 'ssh';
   term.__sshHost = alias;
   term.__cwd = remoteCwd || null;
+  term.__useTailscale = Boolean(useTailscale);
   term.__cleanupIdentity = identityCleanup;
   if (passwordAuth) {
     term.__savedPassword = getHostPassword(alias);
@@ -559,7 +780,7 @@ function createSshPty(hostAlias, cols = 80, rows = 24, { remoteCwd } = {}) {
         : identityPath
           ? ' (session identity)'
           : ''
-    }`
+    }${tailscaleArgs.length ? ' (tailscale)' : ''}`
   );
 
   if (remoteCwd && typeof remoteCwd === 'string' && remoteCwd.trim() && !passwordAuth) {
@@ -603,12 +824,17 @@ wss.on('connection', (ws) => {
         let ssh = typeof msg.ssh === 'string' ? msg.ssh.trim() : '';
         let cwd = typeof msg.cwd === 'string' ? msg.cwd : null;
         let remoteCwd = typeof msg.remoteCwd === 'string' ? msg.remoteCwd : null;
+        let useTailscale =
+          typeof msg.useTailscale === 'boolean' ? msg.useTailscale : null;
 
         // Clone state from an existing session (split / duplicate).
         if (msg.cloneFrom) {
           const src =
             tabs.get(msg.cloneFrom) || sessions.get(msg.cloneFrom);
           if (src) {
+            if (useTailscale === null) {
+              useTailscale = Boolean(src.__useTailscale);
+            }
             if (src.__kind === 'ssh' && src.__sshHost) {
               ssh = src.__sshHost;
               remoteCwd = remoteCwd || src.__cwd || null;
@@ -619,10 +845,15 @@ wss.on('connection', (ws) => {
           }
         }
 
+        const sessionUseTailscale = Boolean(useTailscale);
+
         let term;
         try {
           if (ssh) {
-            term = createSshPty(ssh, cols, rows, { remoteCwd });
+            term = createSshPty(ssh, cols, rows, {
+              remoteCwd,
+              useTailscale: sessionUseTailscale,
+            });
           } else {
             // If cloning local and cwd unknown, resolve from source pid.
             if (!cwd && msg.cloneFrom) {
@@ -632,7 +863,10 @@ wss.on('connection', (ws) => {
                 cwd = (await getProcessCwd(src.pid)) || cwd;
               }
             }
-            term = createPty(cols, rows, { cwd });
+            term = createPty(cols, rows, {
+              cwd,
+              useTailscale: sessionUseTailscale,
+            });
           }
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -680,6 +914,7 @@ wss.on('connection', (ws) => {
           pid: term.pid,
           kind: term.__kind || 'shell',
           sshHost: term.__sshHost || null,
+          useTailscale: Boolean(term.__useTailscale),
           cwd: term.__cwd || null,
           platform: host.platform,
           os: host.os,
@@ -721,6 +956,7 @@ wss.on('connection', (ws) => {
       case 'close': {
         const term = tabs.get(msg.id);
         if (term) {
+          releasePtyExtras(term);
           try {
             term.kill();
           } catch {
@@ -748,6 +984,7 @@ wss.on('connection', (ws) => {
         }
 
         sampleRates(meta);
+        const useTailscale = Boolean(term.__useTailscale);
         const base = {
           type: 'stats',
           id,
@@ -755,6 +992,7 @@ wss.on('connection', (ws) => {
           alive: meta.alive,
           kind: term.__kind || 'shell',
           sshHost: term.__sshHost || null,
+          useTailscale,
           shell: term.__shellPath || null,
           pid: term.pid,
           bytesIn: meta.bytesIn,
@@ -769,8 +1007,8 @@ wss.on('connection', (ws) => {
 
         const loadStats =
           term.__kind === 'ssh' && term.__sshHost
-            ? getRemoteSshStats(term.__sshHost)
-            : getProcessTreeStats(term.pid);
+            ? getRemoteSshStats(term.__sshHost, { useTailscale })
+            : getProcessTreeStats(term.pid, { useTailscale });
 
         const loadCwd =
           term.__kind === 'ssh'
@@ -782,13 +1020,13 @@ wss.on('connection', (ws) => {
 
         const loadProcs = wantProcs
           ? term.__kind === 'ssh' && term.__sshHost
-            ? listRemoteProcesses(term.__sshHost)
+            ? listRemoteProcesses(term.__sshHost, { useTailscale })
             : listHostProcesses()
           : Promise.resolve(null);
 
         const loadPorts = wantProcs
           ? term.__kind === 'ssh' && term.__sshHost
-            ? listRemotePorts(term.__sshHost)
+            ? listRemotePorts(term.__sshHost, { useTailscale })
             : listHostPorts()
           : Promise.resolve(null);
 
@@ -858,10 +1096,17 @@ wss.on('connection', (ws) => {
               const remoteOs = msg.remoteOs || 'unix';
               // Prefer out-of-band SSH + passwordless sudo (no PTY spam).
               if (remoteOs !== 'win32' && remoteOs !== 'windows') {
+                const useTailscale = Boolean(term.__useTailscale);
                 try {
                   const result = killByPort
-                    ? await killPortOnRemote(term.__sshHost, port, { force })
-                    : await killPidOnRemote(term.__sshHost, pid, { force });
+                    ? await killPortOnRemote(term.__sshHost, port, {
+                        force,
+                        useTailscale,
+                      })
+                    : await killPidOnRemote(term.__sshHost, pid, {
+                        force,
+                        useTailscale,
+                      });
                   send({ type: 'kill-result', id, ...result });
                   return;
                 } catch (sshErr) {
@@ -930,6 +1175,7 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     for (const [id, term] of tabs) {
+      releasePtyExtras(term);
       try {
         term.kill();
       } catch {
@@ -991,6 +1237,7 @@ export async function startServer(opts = {}) {
 
   const addr = server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+  boundServerPort = boundPort;
   console.log(`DockTerm server listening on http://${host}:${boundPort}`);
   console.log(`Shells available: ${listShells().join(', ') || '(none)'}`);
   try {
@@ -998,7 +1245,26 @@ export async function startServer(opts = {}) {
   } catch (err) {
     console.warn('SSH config parse failed:', err);
   }
+  initTailscaleOnStartup();
   return { port: boundPort, host, server };
+}
+
+let shutdownHooksWired = false;
+function wireShutdownHooks() {
+  if (shutdownHooksWired) return;
+  shutdownHooksWired = true;
+  const cleanup = () => {
+    stopTailscaleSync();
+  };
+  process.on('exit', cleanup);
+  process.on('SIGTERM', () => {
+    cleanup();
+    process.exit(0);
+  });
+  process.on('SIGINT', () => {
+    cleanup();
+    process.exit(0);
+  });
 }
 
 const isDirectRun =
@@ -1006,8 +1272,9 @@ const isDirectRun =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
+  wireShutdownHooks();
   startServer({
-    host: process.env.HOST || '0.0.0.0',
+    host: process.env.HOST || '127.0.0.1',
     port: Number(PORT) || 3001,
     serveClient: isProd,
   }).catch((err) => {

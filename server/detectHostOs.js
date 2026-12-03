@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { resolveSshConnectTarget } from './sshConfig.js';
+import { withSshBatchSession } from './sshSessionIdentity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -162,29 +162,31 @@ function parseDetectOutput(stdout) {
  * Does not touch the interactive PTY session.
  */
 export async function detectHostOs(alias) {
-  const host = resolveSshConnectTarget(alias);
-  if (/[\r\n]/.test(host)) throw new Error('Invalid host alias');
-
-  const { stdout, stderr } = await execFileAsync(
-    'ssh',
-    [
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'ConnectTimeout=8',
-      '-o',
-      'ConnectionAttempts=1',
-      '-o',
-      'StrictHostKeyChecking=accept-new',
-      host,
-      DETECT_SCRIPT,
-    ],
-    {
-      timeout: 15000,
-      encoding: 'utf8',
-      maxBuffer: 256 * 1024,
-      env: process.env,
-    }
+  const { stdout, stderr } = await withSshBatchSession(
+    alias,
+    ({ target, sshBin, identityArgs }) =>
+      execFileAsync(
+        sshBin,
+        [
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'ConnectTimeout=8',
+          '-o',
+          'ConnectionAttempts=1',
+          '-o',
+          'StrictHostKeyChecking=accept-new',
+          ...identityArgs,
+          target,
+          DETECT_SCRIPT,
+        ],
+        {
+          timeout: 15000,
+          encoding: 'utf8',
+          maxBuffer: 256 * 1024,
+          env: process.env,
+        }
+      )
   ).catch((err) => {
     const msg =
       err?.stderr ||

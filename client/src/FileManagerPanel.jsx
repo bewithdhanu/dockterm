@@ -136,6 +136,7 @@ function IconBtn({ title, disabled, onClick, children }) {
 export function FileManagerPanel({
   sshHost = null,
   cwd = null,
+  useTailscale = false,
   primaryColor = '#3b82f6',
 }) {
   const [currentPath, setCurrentPath] = useState(() => startPath(cwd, sshHost));
@@ -156,8 +157,9 @@ export function FileManagerPanel({
   const ctx = useMemo(
     () => ({
       sshHost: sshHost || null,
+      useTailscale: Boolean(useTailscale),
     }),
-    [sshHost]
+    [sshHost, useTailscale]
   );
 
   const refresh = useCallback(

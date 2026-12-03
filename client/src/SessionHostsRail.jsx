@@ -4,6 +4,7 @@ import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
 import { nextCopyAlias } from './useSshHosts.js';
+import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
 
 function hostMeta(host) {
   const user = host.user ? `${host.user}@` : '';
@@ -36,6 +37,8 @@ export function SessionHostsRail({
 
   const [query, setQuery] = useState('');
   const [ctxMenu, setCtxMenu] = useState(null);
+  const tsStatus = useTailscaleStatus();
+  const tsReady = Boolean(tsStatus?.routingActive);
 
   const list = useMemo(() => filterSort(query), [filterSort, query]);
 
@@ -45,9 +48,9 @@ export function SessionHostsRail({
     return hostStatuses[alias] || null;
   };
 
-  const connect = (host) => {
+  const connect = (host, { useTailscale = false } = {}) => {
     markRecent(host.alias);
-    onConnect?.(host);
+    onConnect?.(host, { useTailscale });
   };
 
   const openHostMenu = (e, host) => {
@@ -76,6 +79,14 @@ export function SessionHostsRail({
     const host = ctxMenu?.host;
     setCtxMenu(null);
     if (!host) return;
+    if (actionId === 'connect') {
+      connect(host, { useTailscale: false });
+      return;
+    }
+    if (actionId === 'connect-ts') {
+      connect(host, { useTailscale: true });
+      return;
+    }
     if (actionId === 'edit') {
       if (!host.editable) {
         alert(
@@ -171,16 +182,35 @@ export function SessionHostsRail({
                       {meta}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="host-card-menu session-host-menu"
-                    title="Edit"
-                    aria-label={`Edit ${host.alias}`}
-                    onClick={(e) => openHostEdit(e, host)}
-                    onContextMenu={(e) => openHostMenu(e, host)}
-                  >
-                    <LuPencil size={14} aria-hidden="true" />
-                  </button>
+                  <div className="session-host-actions">
+                    <button
+                      type="button"
+                      className={`host-card-ts session-host-ts ${tsReady ? 'ready' : ''}`}
+                      title={
+                        tsReady
+                          ? `Connect to ${host.alias} via Tailscale`
+                          : `Connect to ${host.alias} via Tailscale (connects Tailscale first)`
+                      }
+                      aria-label={`Connect to ${host.alias} via Tailscale`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        connect(host, { useTailscale: true });
+                      }}
+                    >
+                      <TailscaleIcon size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="host-card-menu session-host-menu"
+                      title="Edit"
+                      aria-label={`Edit ${host.alias}`}
+                      onClick={(e) => openHostEdit(e, host)}
+                      onContextMenu={(e) => openHostMenu(e, host)}
+                    >
+                      <LuPencil size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -192,6 +222,9 @@ export function SessionHostsRail({
           x={ctxMenu.x}
           y={ctxMenu.y}
           items={[
+            { id: 'connect', label: 'Connect (Direct)' },
+            { id: 'connect-ts', label: 'Connect with Tailscale' },
+            { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },
             { separator: true },

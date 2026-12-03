@@ -159,6 +159,7 @@ export function TerminalSplitView({
             alive={pane.alive !== false}
             sshStatus={pane.sshStatus || null}
             sshHost={pane.ssh || null}
+            useTailscale={Boolean(pane.useTailscale)}
             cwd={pane.cwd || null}
           />
         </div>

@@ -391,6 +391,28 @@ function applyConnectingCursor(term, connecting, theme) {
   }
 }
 
+const SENSITIVE_PROMPT_RE =
+  /(?:password|passphrase|passcode|pin|secret|token|otp|verification\s+code|enter\s+.*(?:key|pass|pin)|\[sudo\]|current\s+password|new\s+password|retype\s+.*password|confirm\s+.*password)[^\r\n]*[:?>]\s*$/i;
+
+function looksLikeSensitivePrompt(outTail, term) {
+  const plainTail = stripAnsi(outTail || '').replace(/\s+$/, '');
+  const tailLines = plainTail.split(/\r?\n/);
+  const lastTailLine = tailLines[tailLines.length - 1] || '';
+  if (SENSITIVE_PROMPT_RE.test(lastTailLine)) return true;
+
+  try {
+    const buf = term?.buffer?.active;
+    if (buf) {
+      const y = buf.baseY + buf.cursorY;
+      const lineText = buf.getLine(y)?.translateToString(true) || '';
+      if (SENSITIVE_PROMPT_RE.test(lineText)) return true;
+    }
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
 /**
  * Feed typed PTY input into a line buffer; return committed commands on Enter.
  * Skips CSI/SS3 sequences so arrow keys don't corrupt the buffer.
@@ -419,7 +441,8 @@ function feedTypedLine(buf, data) {
     }
 
     if (ch === '\r' || ch === '\n') {
-      if (line.trim()) committed.push(line);
+      // Honor leading-space ignorespace convention (bash/zsh HISTCONTROL).
+      if (line.trim() && !/^\s/.test(line)) committed.push(line);
       line = '';
       i += 1;
       if (ch === '\r' && s[i] === '\n') i += 1;
@@ -751,26 +774,75 @@ export function TerminalPane({
       }
     };
 
+    let lineStartAt = 0;
+    let lineCharsTyped = 0;
+    let lineSawEcho = false;
+
+    const resetTypedLine = () => {
+      typedLineRef.current = '';
+      lineStartAt = 0;
+      lineCharsTyped = 0;
+      lineSawEcho = false;
+    };
+
     const dataDisp = term.onData((data) => {
       sendRef.current({ type: 'input', id, data });
 
-      // Don't record while SSH is still handshaking (password / host key noise).
-      if (divertRef.current || sshStatusRef.current === 'connecting') {
-        typedLineRef.current = '';
+      // Don't record while SSH is still handshaking (password / host key noise)
+      // or inside full-screen TUI apps (vim, nano, less, htop, etc.).
+      if (
+        divertRef.current ||
+        sshStatusRef.current === 'connecting' ||
+        term.buffer?.active?.type === 'alternate'
+      ) {
+        resetTypedLine();
         return;
+      }
+
+      if (looksLikeSensitivePrompt(outTailRef.current, term)) {
+        resetTypedLine();
+        return;
+      }
+
+      const printableCount = String(data || '')
+        .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+        .replace(/[\r\n\x00-\x1f\x7f]/g, '').length;
+      if (printableCount > 0) {
+        if (!lineStartAt) lineStartAt = Date.now();
+        lineCharsTyped += printableCount;
       }
 
       const { line, committed } = feedTypedLine(typedLineRef.current, data);
       typedLineRef.current = line;
-      const where = isSsh
-        ? sshHostRef.current || 'SSH'
-        : 'Local';
-      for (const command of committed) {
-        appendCommandHistory({
-          command,
-          where,
-          cwd: cwdRef.current,
-        });
+
+      if (committed.length > 0) {
+        const suppressedNoEcho =
+          !lineSawEcho &&
+          lineCharsTyped >= 4 &&
+          lineStartAt > 0 &&
+          Date.now() - lineStartAt >= 600;
+        const sensitiveNow = looksLikeSensitivePrompt(outTailRef.current, term);
+
+        lineStartAt = 0;
+        lineCharsTyped = 0;
+        lineSawEcho = false;
+
+        if (suppressedNoEcho || sensitiveNow) return;
+
+        const where = isSsh
+          ? sshHostRef.current || 'SSH'
+          : 'Local';
+        for (const command of committed) {
+          appendCommandHistory({
+            command,
+            where,
+            cwd: cwdRef.current,
+          });
+        }
+      } else if (!line) {
+        lineStartAt = 0;
+        lineCharsTyped = 0;
+        lineSawEcho = false;
       }
     });
 
@@ -828,6 +900,9 @@ export function TerminalPane({
         return;
       }
       term.write(data);
+      if (lineCharsTyped > 0 && stripAnsi(data).length > 0) {
+        lineSawEcho = true;
+      }
       outTailRef.current = (outTailRef.current + data).slice(-6000);
       const fromPrompt = cwdFromShellBuffer(outTailRef.current);
       if (fromPrompt) reportCwd(fromPrompt);

@@ -3,6 +3,7 @@ import { promisify } from 'util';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { withSshBatchSession } from './sshSessionIdentity.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -135,27 +136,33 @@ export async function listHostProcesses({ limit = 120 } = {}) {
 /**
  * List processes on a remote host via SSH config alias (heaviest first).
  */
-export async function listRemoteProcesses(alias, { limit = 120 } = {}) {
-  const host = String(alias || '').trim();
-  if (!host || /[\s;|&$`<>]/.test(host)) return [];
-
+export async function listRemoteProcesses(
+  alias,
+  { limit = 120, useTailscale = false } = {}
+) {
   try {
     const script =
       'SUDO=""; if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then SUDO="sudo -n"; fi; ' +
       '$SUDO ps -axo pid=,pcpu=,rss=,etime=,comm= 2>/dev/null || ps -axo pid=,pcpu=,rss=,etime=,comm=';
-    const { stdout } = await execFileAsync(
-      'ssh',
-      [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=6',
-        host,
-        'sh',
-        '-c',
-        script,
-      ],
-      { timeout: 10000, maxBuffer: 1024 * 1024, env: process.env }
+    const { stdout } = await withSshBatchSession(
+      alias,
+      ({ target, sshBin, identityArgs }) =>
+        execFileAsync(
+          sshBin,
+          [
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=6',
+            ...identityArgs,
+            target,
+            'sh',
+            '-c',
+            script,
+          ],
+          { timeout: 10000, maxBuffer: 1024 * 1024, env: process.env }
+        ),
+      { useTailscale }
     );
     return sortByHeavy(parsePsLines(stdout)).slice(0, limit);
   } catch {
@@ -459,7 +466,7 @@ export async function listHostPorts() {
 }
 
 /** Listening TCP ports on a remote host via SSH. */
-export async function listRemotePorts(alias) {
+export async function listRemotePorts(alias, { useTailscale = false } = {}) {
   const host = String(alias || '').trim();
   if (!host || /[\s;|&$`<>]/.test(host)) {
     return { ports: [], portsNote: null };
@@ -486,17 +493,23 @@ export async function listRemotePorts(alias) {
   ].join('; ');
 
   try {
-    const { stdout } = await execFileAsync(
-      'ssh',
-      [
-        '-o',
-        'BatchMode=yes',
-        '-o',
-        'ConnectTimeout=6',
-        host,
-        remoteScript,
-      ],
-      { timeout: 15000, maxBuffer: 3 * 1024 * 1024, env: process.env }
+    const { stdout } = await withSshBatchSession(
+      alias,
+      ({ target, sshBin, identityArgs }) =>
+        execFileAsync(
+          sshBin,
+          [
+            '-o',
+            'BatchMode=yes',
+            '-o',
+            'ConnectTimeout=6',
+            ...identityArgs,
+            target,
+            remoteScript,
+          ],
+          { timeout: 15000, maxBuffer: 3 * 1024 * 1024, env: process.env }
+        ),
+      { useTailscale }
     );
     const text = String(stdout || '');
     const invIdx = text.indexOf('__DT_INV__');

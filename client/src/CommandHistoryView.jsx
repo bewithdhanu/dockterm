@@ -10,6 +10,7 @@ import {
   clearCommandHistory,
   loadCommandHistory,
 } from './commandHistory.js';
+import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
 
 function ordinal(n) {
   const v = n % 100;
@@ -193,6 +194,8 @@ export function CommandHistoryView({
   /** @type {[number | null, Function]} */
   const [selectedDay, setSelectedDay] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
+  const tsStatus = useTailscaleStatus();
+  const tsReady = Boolean(tsStatus?.routingActive);
 
   useEffect(() => {
     const onUpdate = (e) => {
@@ -264,13 +267,29 @@ export function CommandHistoryView({
           >
             Clear
           </button>
-          <button
-            type="button"
-            className="hosts-tool-btn"
-            onClick={() => onOpenTerminal?.()}
-          >
-            Terminal
-          </button>
+          <div className="ts-split-btn">
+            <button
+              type="button"
+              className="hosts-tool-btn ts-split-main"
+              onClick={() => onOpenTerminal?.({ useTailscale: false })}
+              title="New local terminal (direct)"
+            >
+              Terminal
+            </button>
+            <button
+              type="button"
+              className={`hosts-tool-btn ts-split-ts ${tsReady ? 'ready' : ''}`}
+              title={
+                tsReady
+                  ? 'New local terminal via Tailscale'
+                  : 'New local terminal via Tailscale (connects Tailscale first)'
+              }
+              aria-label="New local terminal via Tailscale"
+              onClick={() => onOpenTerminal?.({ useTailscale: true })}
+            >
+              <TailscaleIcon size={13} />
+            </button>
+          </div>
           <button
             type="button"
             className="hosts-tool-btn"

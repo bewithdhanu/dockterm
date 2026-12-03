@@ -3,7 +3,8 @@ import os from 'os';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
-import { findSshHost } from './sshConfig.js';
+import { findSshHost, resolveSshConnectTarget } from './sshConfig.js';
+import { getTailscaleSshProxyArgs } from './tailscale.js';
 
 /**
  * Connect-time identity: config still stores IdentityFile path, but the live
@@ -138,6 +139,61 @@ export function sshIdentityArgs(identityPath) {
     '-o',
     'IdentitiesOnly=yes',
   ];
+}
+
+/**
+ * Resolve the local OpenSSH client binary path.
+ */
+export function resolveSshBin() {
+  if (os.platform() === 'win32') return 'ssh';
+  return fs.existsSync('/usr/bin/ssh') ? '/usr/bin/ssh' : 'ssh';
+}
+
+/**
+ * Prepare a BatchMode SSH invocation for `alias`, materializing its IdentityFile
+ * into a 0600 temp file when needed and always cleaning up afterwards.
+ * @template T
+ * @param {string} alias
+ * @param {(ctx: { target: string, sshBin: string, identityArgs: string[] }) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function withSshBatchSession(
+  alias,
+  fn,
+  { useTailscale = false } = {}
+) {
+  const target = resolveSshConnectTarget(alias);
+  if (/[\s;|&$`<>\r\n]/.test(target)) {
+    throw new Error('Invalid SSH host alias');
+  }
+  if (hostUsesPassword(target)) {
+    throw new Error(
+      'Background SSH commands are unavailable for password-authenticated hosts (use an SSH key)'
+    );
+  }
+  const tailscaleArgs = getTailscaleSshProxyArgs({ useTailscale });
+  let prepared = null;
+  try {
+    prepared = prepareIdentityForAlias(target);
+  } catch {
+    prepared = null;
+  }
+  try {
+    return await fn({
+      target,
+      sshBin: resolveSshBin(),
+      identityArgs: [
+        ...tailscaleArgs,
+        ...sshIdentityArgs(prepared?.path),
+      ],
+    });
+  } finally {
+    try {
+      prepared?.cleanup?.();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 /**

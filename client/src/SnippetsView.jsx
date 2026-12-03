@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LuPencil, LuSearch } from 'react-icons/lu';
 import { TabContextMenu } from './TabContextMenu.jsx';
 import { MarqueeBox, useMarqueeSelect } from './useMarqueeSelect.jsx';
+import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
 
 function previewCommand(command) {
   const lines = String(command || '')
@@ -240,6 +241,8 @@ export function SnippetsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [query, setQuery] = useState('');
+  const tsStatus = useTailscaleStatus();
+  const tsReady = Boolean(tsStatus?.routingActive);
   const [ctxMenu, setCtxMenu] = useState(null);
   const gridWrapRef = useRef(null);
   const { selectedIds, selectOnly, toggle, box } = useMarqueeSelect({
@@ -358,13 +361,29 @@ export function SnippetsView({
           >
             New Snippet
           </button>
-          <button
-            type="button"
-            className="hosts-tool-btn"
-            onClick={() => onOpenTerminal?.()}
-          >
-            Terminal
-          </button>
+          <div className="ts-split-btn">
+            <button
+              type="button"
+              className="hosts-tool-btn ts-split-main"
+              onClick={() => onOpenTerminal?.({ useTailscale: false })}
+              title="New local terminal (direct)"
+            >
+              Terminal
+            </button>
+            <button
+              type="button"
+              className={`hosts-tool-btn ts-split-ts ${tsReady ? 'ready' : ''}`}
+              title={
+                tsReady
+                  ? 'New local terminal via Tailscale'
+                  : 'New local terminal via Tailscale (connects Tailscale first)'
+              }
+              aria-label="New local terminal via Tailscale"
+              onClick={() => onOpenTerminal?.({ useTailscale: true })}
+            >
+              <TailscaleIcon size={13} />
+            </button>
+          </div>
           <button
             type="button"
             className="hosts-tool-btn"
