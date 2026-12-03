@@ -1007,7 +1007,7 @@ async function main() {
       localStorage.clear();
       localStorage.setItem('dockterm.app-theme', 'dark');
       localStorage.setItem('dockterm.host-sort', 'recent');
-      localStorage.setItem('dockterm.host-os.v1', ${JSON.stringify(JSON.stringify(osMap))});
+      localStorage.setItem('dockterm.host-os.v2', ${JSON.stringify(JSON.stringify(osMap))});
       localStorage.setItem('dockterm.host-recent', ${JSON.stringify(JSON.stringify(recentMap))});
       localStorage.setItem('dockterm.command-history', ${JSON.stringify(JSON.stringify(DEMO_HISTORY))});
       localStorage.setItem('dockterm.session-hosts-open', '1');

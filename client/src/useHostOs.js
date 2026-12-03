@@ -1,13 +1,29 @@
 import { useCallback, useRef, useState } from 'react';
 
-const OS_KEY = 'dockterm.host-os.v1';
+const OS_KEY = 'dockterm.host-os.v2';
+const LEGACY_OS_KEY = 'dockterm.host-os.v1';
 
 function loadOsMap() {
   try {
     const raw = localStorage.getItem(OS_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    }
+    // One-time migration from v1: keep reliable entries, drop debian/unknown
+    // so 64-bit Raspberry Pi OS and Proxmox hosts re-detect accurately.
+    const legacyRaw = localStorage.getItem(LEGACY_OS_KEY);
+    if (!legacyRaw) return {};
+    const legacy = JSON.parse(legacyRaw);
+    if (!legacy || typeof legacy !== 'object') return {};
+    const migrated = {};
+    for (const [k, v] of Object.entries(legacy)) {
+      if (v && typeof v === 'object' && v.id && v.id !== 'debian' && v.id !== 'unknown') {
+        migrated[k] = v;
+      }
+    }
+    saveOsMap(migrated);
+    return migrated;
   } catch {
     return {};
   }
@@ -30,17 +46,18 @@ export function useHostOs() {
   const osRef = useRef(osByAlias);
   osRef.current = osByAlias;
 
-  const ensure = useCallback(async (alias) => {
+  const ensure = useCallback(async (alias, { useTailscale = false, force = false } = {}) => {
     const key = String(alias || '').trim();
     if (!key) return null;
     const existing = osRef.current[key];
-    if (existing?.id && existing.id !== 'unknown') return existing;
+    if (!force && existing?.id && existing.id !== 'unknown') return existing;
     if (inflightRef.current.has(key)) return existing || null;
 
     inflightRef.current.add(key);
     try {
+      const qs = useTailscale ? '?useTailscale=1' : '';
       const res = await fetch(
-        `/api/ssh-hosts/${encodeURIComponent(key)}/os`
+        `/api/ssh-hosts/${encodeURIComponent(key)}/os${qs}`
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);

@@ -371,7 +371,9 @@ app.post('/api/fm/upload', fmHandler(fmUpload));
 app.get('/api/ssh-hosts/:alias/os', async (req, res) => {
   try {
     const alias = decodeURIComponent(req.params.alias);
-    const info = await detectHostOs(alias);
+    const useTailscale =
+      req.query.useTailscale === '1' || req.query.useTailscale === 'true';
+    const info = await detectHostOs(alias, { useTailscale });
     res.json({ ok: true, alias, ...info });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

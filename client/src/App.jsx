@@ -1572,11 +1572,33 @@ export default function App() {
     return map;
   }, [tabs]);
 
-  useEffect(() => {
-    for (const [alias, status] of sshHostStatuses) {
-      if (status === 'connected') hostOs.ensure(alias);
+  const connectedSshRouteByAlias = useMemo(() => {
+    /** @type {Map<string, boolean>} */
+    const map = new Map();
+    for (const t of tabs) {
+      if (t.kind === 'terminal') {
+        for (const p of t.panes || []) {
+          if (!p?.ssh || p.alive === false) continue;
+          if (p.sshStatus === 'connected' || !p.sshStatus) {
+            // Prefer Tailscale route if any active pane for this host uses Tailscale.
+            map.set(p.ssh, Boolean(map.get(p.ssh) || p.useTailscale));
+          }
+        }
+      } else if (t.kind === 'sftp' && t.sftp?.alias) {
+        map.set(
+          t.sftp.alias,
+          Boolean(map.get(t.sftp.alias) || t.sftp.useTailscale)
+        );
+      }
     }
-  }, [sshHostStatuses, hostOs.ensure]);
+    return map;
+  }, [tabs]);
+
+  useEffect(() => {
+    for (const [alias, useTailscale] of connectedSshRouteByAlias) {
+      hostOs.ensure(alias, { useTailscale });
+    }
+  }, [connectedSshRouteByAlias, hostOs.ensure]);
 
   const openConfigAndShow = useCallback(() => {
     openConfigEditor();
