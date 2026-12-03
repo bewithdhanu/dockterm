@@ -1795,13 +1795,12 @@ export default function App() {
                 : undefined
             }
             onClose={() => setHostDetail(null)}
-            onSaved={(hosts, saved) => {
+            onSaved={(hosts, saved, opts) => {
               hostsApi.onHostsSaved?.(hosts);
-              if (saved) {
-                setHostDetail({ mode: 'edit', host: saved });
-                return;
-              }
               setHostDetail(null);
+              if (opts?.connect && saved) {
+                connectSsh(saved);
+              }
             }}
             onDuplicate={(host) => {
               const alias = nextCopyAlias(

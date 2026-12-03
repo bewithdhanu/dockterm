@@ -389,6 +389,7 @@ export function listSshHosts() {
         hostName: block.values.hostname || sshAlias,
         user: block.values.user || null,
         port: block.values.port || null,
+        proxyJump: block.values.proxyjump || null,
         identityFile: block.passwordAuth
           ? null
           : block.values.identityfile

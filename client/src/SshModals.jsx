@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { pickIdentityFile } from './pickIdentityFile.js';
 import { IdentityFileField } from './IdentityFileField.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
@@ -194,6 +194,8 @@ export function HostDetailPanel({
 }) {
   const form = useHostFormState(initial);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const [savingAction, setSavingAction] = useState(null); // 'save' | 'connect' | null
+  const formRef = useRef(null);
 
   const browseIdentity = async () => {
     form.setPicking(true);
@@ -208,9 +210,10 @@ export function HostDetailPanel({
     }
   };
 
-  const submit = async (e) => {
-    e.preventDefault();
+  const runSave = async ({ connect = false } = {}) => {
+    if (form.saving) return;
     form.setSaving(true);
+    setSavingAction(connect ? 'connect' : 'save');
     form.setError(null);
     try {
       const data = await saveHost({
@@ -225,12 +228,23 @@ export function HostDetailPanel({
           auth: form.auth,
         },
       });
-      onSaved?.(data.hosts || [], data.host || null);
+      onSaved?.(data.hosts || [], data.host || null, { connect });
     } catch (err) {
       form.setError(err instanceof Error ? err.message : String(err));
     } finally {
       form.setSaving(false);
+      setSavingAction(null);
     }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    void runSave({ connect: false });
+  };
+
+  const handleSaveAndConnect = () => {
+    if (formRef.current && !formRef.current.reportValidity()) return;
+    void runSave({ connect: true });
   };
 
   const title =
@@ -314,6 +328,7 @@ export function HostDetailPanel({
             </div>
 
             <form
+              ref={formRef}
               className="host-form snippet-side-form-body"
               onSubmit={submit}
             >
@@ -321,10 +336,20 @@ export function HostDetailPanel({
               <div className="side-form-actions">
                 <button
                   type="submit"
-                  className="btn primary side-form-save"
+                  className="btn ghost side-form-save"
                   disabled={form.saving}
                 >
-                  {form.saving ? 'Saving…' : 'Save'}
+                  {form.saving && savingAction === 'save' ? 'Saving…' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  className="btn primary side-form-save"
+                  disabled={form.saving}
+                  onClick={handleSaveAndConnect}
+                >
+                  {form.saving && savingAction === 'connect'
+                    ? 'Saving…'
+                    : 'Save and Connect'}
                 </button>
               </div>
             </form>
