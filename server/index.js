@@ -42,6 +42,25 @@ import {
   onTailscaleStateChange,
 } from './tailscale.js';
 import {
+  sftpConnect,
+  sftpDisconnect,
+  sftpListSessions,
+  sftpList,
+  sftpMkdir,
+  sftpCreateFile,
+  sftpRename,
+  sftpDelete,
+  sftpChmod,
+  sftpReadText,
+  sftpWriteText,
+  sftpStartTransfer,
+  sftpCancelTransfer,
+  sftpListTransfers,
+  sftpClearCompletedTransfers,
+  onSftpTransferEvent,
+  closeAllSftpSessions,
+} from './sftpManager.js';
+import {
   fmList,
   fmMkdir,
   fmCreateFile,
@@ -472,6 +491,66 @@ app.post('/api/tailscale/exit-node', async (req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ ok: false, error: message });
+  }
+});
+
+// Persistent SFTP workspace endpoints
+function sftpHandler(fn) {
+  return async (req, res) => {
+    try {
+      const result = await fn(req.body || {});
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(400).json({ ok: false, error: message });
+    }
+  };
+}
+
+app.get('/api/sftp/sessions', (_req, res) => {
+  res.json({ ok: true, sessions: sftpListSessions() });
+});
+app.post('/api/sftp/connect', sftpHandler(sftpConnect));
+app.post('/api/sftp/disconnect', (req, res) => {
+  res.json(sftpDisconnect(req.body?.sessionId));
+});
+app.post('/api/sftp/list', sftpHandler(sftpList));
+app.post('/api/sftp/mkdir', sftpHandler(sftpMkdir));
+app.post('/api/sftp/create-file', sftpHandler(sftpCreateFile));
+app.post('/api/sftp/rename', sftpHandler(sftpRename));
+app.post('/api/sftp/delete', sftpHandler(sftpDelete));
+app.post('/api/sftp/chmod', sftpHandler(sftpChmod));
+app.post('/api/sftp/read-text', sftpHandler(sftpReadText));
+app.post('/api/sftp/write-text', sftpHandler(sftpWriteText));
+app.post('/api/sftp/transfer', (req, res) => {
+  try {
+    const transfer = sftpStartTransfer(req.body || {});
+    res.json({ ok: true, transfer });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+app.get('/api/sftp/transfers', (_req, res) => {
+  res.json({ ok: true, transfers: sftpListTransfers() });
+});
+app.post('/api/sftp/transfers/:id/cancel', (req, res) => {
+  res.json(sftpCancelTransfer(decodeURIComponent(req.params.id)));
+});
+app.post('/api/sftp/transfers/clear', (_req, res) => {
+  res.json(sftpClearCompletedTransfers());
+});
+
+onSftpTransferEvent((transfer) => {
+  const payload = JSON.stringify({ type: 'sftp-transfer', transfer });
+  for (const client of wss.clients) {
+    if (client.readyState === client.OPEN) {
+      try {
+        client.send(payload);
+      } catch {
+        /* ignore */
+      }
+    }
   }
 });
 
@@ -1254,6 +1333,7 @@ function wireShutdownHooks() {
   if (shutdownHooksWired) return;
   shutdownHooksWired = true;
   const cleanup = () => {
+    closeAllSftpSessions();
     stopTailscaleSync();
   };
   process.on('exit', cleanup);

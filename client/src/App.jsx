@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LuLayoutGrid, LuPanelLeft, LuPanelRight } from 'react-icons/lu';
+import {
+  LuFolderSync,
+  LuLayoutGrid,
+  LuPanelLeft,
+  LuPanelRight,
+} from 'react-icons/lu';
 import { TitleBar } from './TitleBar.jsx';
 import { AppThemeControl } from './AppThemeControl.jsx';
 import { TailscaleControl } from './TailscaleControl.jsx';
@@ -18,6 +23,7 @@ import {
   notifySnippetsChanged,
 } from './SnippetsView.jsx';
 import { CommandHistoryView, HistoryDetailPanel } from './CommandHistoryView.jsx';
+import { SFTP_TRANSFER_EVENT, SftpView } from './SftpView.jsx';
 import { HostDetailPanel } from './SshModals.jsx';
 import { SessionHostsRail } from './SessionHostsRail.jsx';
 import { RightDrawer } from './RightDrawer.jsx';
@@ -39,7 +45,9 @@ const SESSION_SNIPPETS_KEY = 'dockterm.session-snippets-open';
 
 function readNavSection() {
   const v = localStorage.getItem(NAV_KEY);
-  if (v === 'hosts' || v === 'snippets' || v === 'history') return v;
+  if (v === 'hosts' || v === 'snippets' || v === 'history') {
+    return v;
+  }
   return 'hosts';
 }
 
@@ -273,6 +281,19 @@ export default function App() {
       tabs: currentTabs.map((t) => {
         if (t.kind === 'editor') {
           return { id: t.id, title: t.title, kind: 'editor' };
+        }
+        if (t.kind === 'sftp') {
+          return {
+            id: t.id,
+            title: t.title,
+            kind: 'sftp',
+            sftp: {
+              alias: t.sftp?.alias || null,
+              displayAlias: t.sftp?.displayAlias || null,
+              cwd: t.sftp?.cwd || null,
+              useTailscale: Boolean(t.sftp?.useTailscale),
+            },
+          };
         }
         const focusIdx = Math.max(
           0,
@@ -680,6 +701,19 @@ export default function App() {
           statsHandlersRef.current.get(msg.id)?.onKillResult?.(msg);
           return;
         }
+
+        if (msg.type === 'sftp-transfer' && msg.transfer) {
+          try {
+            window.dispatchEvent(
+              new CustomEvent(SFTP_TRANSFER_EVENT, {
+                detail: { transfer: msg.transfer },
+              })
+            );
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
       };
     };
 
@@ -852,6 +886,92 @@ export default function App() {
   }, []);
 
 
+  const updateSftpTabMeta = useCallback((tabId, meta) => {
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.id !== tabId || t.kind !== 'sftp') return t;
+        const nextTitle = t.customTitle
+          ? t.title
+          : meta.connected
+            ? meta.displayAlias || meta.alias || 'SFTP'
+            : 'SFTP';
+        const prevSftp = t.sftp || {};
+        if (
+          t.title === nextTitle &&
+          prevSftp.alias === (meta.alias || null) &&
+          prevSftp.displayAlias === (meta.displayAlias || null) &&
+          Boolean(prevSftp.useTailscale) === Boolean(meta.useTailscale) &&
+          prevSftp.cwd === (meta.cwd || null)
+        ) {
+          return t;
+        }
+        return {
+          ...t,
+          title: nextTitle,
+          sftp: {
+            ...prevSftp,
+            alias: meta.alias || null,
+            displayAlias: meta.displayAlias || null,
+            useTailscale: Boolean(meta.useTailscale),
+            cwd: meta.cwd || null,
+          },
+        };
+      })
+    );
+  }, []);
+
+  const openSftpTab = useCallback((opts = {}) => {
+    const host = opts?.host || null;
+    const alias =
+      host?.sshAlias || host?.alias || (typeof host === 'string' ? host : null);
+    const displayAlias = host?.alias || alias || null;
+    const useTailscale = Boolean(opts?.useTailscale);
+    const cwd = opts?.cwd || null;
+
+    setHostDetail(null);
+    setSnippetDetail(null);
+    setHistoryDetail(null);
+
+    if (!alias && !opts?.forceNew) {
+      const existingBlank = tabsRef.current.find(
+        (t) => t.kind === 'sftp' && !t.sftp?.alias
+      );
+      if (existingBlank) {
+        setActiveId(existingBlank.id);
+        setMainView('session');
+        return;
+      }
+    }
+
+    const id = `sftp-${crypto.randomUUID()}`;
+    const newTab = {
+      id,
+      kind: 'sftp',
+      title: opts?.title || displayAlias || 'SFTP',
+      sftp: {
+        alias,
+        displayAlias,
+        cwd,
+        useTailscale,
+        nonce: alias ? Date.now() + Math.random() : null,
+      },
+    };
+
+    setTabs((prev) => {
+      if (opts?.afterId) {
+        const idx = prev.findIndex((t) => t.id === opts.afterId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next.splice(idx + 1, 0, newTab);
+          return next;
+        }
+      }
+      return [...prev, newTab];
+    });
+    setActiveId(id);
+    setMainView('session');
+  }, []);
+
   const openConfigEditor = useCallback(() => {
     setTabs((prev) => {
       const existing = prev.find((t) => t.id === SSH_CONFIG_TAB_ID);
@@ -873,7 +993,11 @@ export default function App() {
       setTabs((prev) => {
         const closing = prev.filter((t) => idSet.has(t.id));
         for (const t of closing) {
-          closedStackRef.current.push({ title: t.title, kind: t.kind });
+          closedStackRef.current.push({
+            title: t.title,
+            kind: t.kind,
+            sftp: t.kind === 'sftp' ? t.sftp : undefined,
+          });
           if (t.kind === 'terminal') {
             for (const pane of t.panes || []) closePty(pane.id);
           }
@@ -951,9 +1075,13 @@ export default function App() {
     closeTabsByIds([tab.id]);
   }, [activeId, closePane, closeTabsByIds]);
 
-  const renameTab = useCallback((id, title) => {
+  const renameTab = useCallback((id, title, { custom = false } = {}) => {
     setTabs((prev) =>
-      prev.map((t) => (t.id === id && t.title !== title ? { ...t, title } : t))
+      prev.map((t) =>
+        t.id === id && (t.title !== title || (custom && !t.customTitle))
+          ? { ...t, title, ...(custom ? { customTitle: true } : {}) }
+          : t
+      )
     );
   }, []);
 
@@ -1005,6 +1133,7 @@ export default function App() {
       return [
         { id: 'new', label: 'New tab', shortcut: '⌘T' },
         { id: 'new-ts', label: 'New tab (Tailscale)' },
+        { id: 'new-sftp', label: 'New SFTP tab' },
         {
           id: 'reopen',
           label: 'Reopen closed tab',
@@ -1028,15 +1157,17 @@ export default function App() {
     const hasRight = idx < tabs.length - 1;
     const hasOthers = tabs.length > 1;
     const isEditor = tab.kind === 'editor';
+    const isTerminal = tab.kind === 'terminal';
     const canSplit =
-      tab.kind === 'terminal' && (tab.panes?.length || 0) < MAX_PANES;
+      isTerminal && (tab.panes?.length || 0) < MAX_PANES;
     const isSplit =
-      tab.kind === 'terminal' && (tab.panes?.length || 0) > 1;
+      isTerminal && (tab.panes?.length || 0) > 1;
     const dir = tab.direction || 'row';
 
     return [
       { id: 'new', label: 'New tab', shortcut: '⌘T' },
       { id: 'new-ts', label: 'New tab (Tailscale)' },
+      { id: 'new-sftp', label: 'New SFTP tab' },
       { id: 'new-right', label: 'New tab to the right' },
       { id: 'duplicate', label: 'Duplicate tab', disabled: isEditor },
       { separator: true },
@@ -1044,13 +1175,13 @@ export default function App() {
         id: 'split-right',
         label: 'Split Right (same state)',
         shortcut: '⌘\\',
-        disabled: !canSplit || isEditor,
+        disabled: !canSplit || !isTerminal,
       },
       {
         id: 'split-down',
         label: 'Split Down (same state)',
         shortcut: '⇧⌘\\',
-        disabled: !canSplit || isEditor,
+        disabled: !canSplit || !isTerminal,
       },
       {
         id: 'layout-horizontal',
@@ -1106,11 +1237,27 @@ export default function App() {
         void addTab({ useTailscale: true });
         return;
       }
+      if (actionId === 'new-sftp') {
+        openSftpTab({ forceNew: true });
+        return;
+      }
       if (actionId === 'reopen') {
         const last = closedStackRef.current.pop();
         if (!last) return;
         if (last.kind === 'editor') openConfigEditor();
-        else addTab({ title: last.title });
+        else if (last.kind === 'sftp') {
+          openSftpTab({
+            host: last.sftp?.alias
+              ? {
+                  alias: last.sftp.displayAlias || last.sftp.alias,
+                  sshAlias: last.sftp.alias,
+                }
+              : null,
+            cwd: last.sftp?.cwd || null,
+            useTailscale: Boolean(last.sftp?.useTailscale),
+            forceNew: true,
+          });
+        } else addTab({ title: last.title });
         return;
       }
       if (actionId === 'close-all') {
@@ -1128,6 +1275,21 @@ export default function App() {
           break;
         case 'duplicate': {
           if (tab.kind === 'editor') break;
+          if (tab.kind === 'sftp') {
+            openSftpTab({
+              host: tab.sftp?.alias
+                ? {
+                    alias: tab.sftp.displayAlias || tab.sftp.alias,
+                    sshAlias: tab.sftp.alias,
+                  }
+                : null,
+              cwd: tab.sftp?.cwd || null,
+              useTailscale: Boolean(tab.sftp?.useTailscale),
+              afterId: tabId,
+              forceNew: true,
+            });
+            break;
+          }
           const focus =
             tab.panes.find((p) => p.id === tab.focusedPaneId) || tab.panes[0];
           const title = tab.title.startsWith('Copy of ')
@@ -1169,7 +1331,7 @@ export default function App() {
           break;
         case 'rename': {
           const name = prompt('Tab name', tab.title);
-          if (name?.trim()) renameTab(tabId, name.trim());
+          if (name?.trim()) renameTab(tabId, name.trim(), { custom: true });
           break;
         }
         case 'move-left':
@@ -1202,6 +1364,7 @@ export default function App() {
       moveTab,
       closeTabsByIds,
       openConfigEditor,
+      openSftpTab,
       splitActive,
       setSplitDirection,
       requestCreate,
@@ -1224,7 +1387,19 @@ export default function App() {
         const last = closedStackRef.current.pop();
         if (!last) return;
         if (last.kind === 'editor') openConfigEditor();
-        else addTab({ title: last.title });
+        else if (last.kind === 'sftp') {
+          openSftpTab({
+            host: last.sftp?.alias
+              ? {
+                  alias: last.sftp.displayAlias || last.sftp.alias,
+                  sshAlias: last.sftp.alias,
+                }
+              : null,
+            cwd: last.sftp?.cwd || null,
+            useTailscale: Boolean(last.sftp?.useTailscale),
+            forceNew: true,
+          });
+        } else addTab({ title: last.title });
       } else if (e.key === '\\' && !e.shiftKey) {
         e.preventDefault();
         splitActive('row');
@@ -1235,7 +1410,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [addTab, closeFocused, openConfigEditor, splitActive]);
+  }, [addTab, closeFocused, openConfigEditor, openSftpTab, splitActive]);
 
   // Persist session layout, connections, and terminal scrollback.
   useEffect(() => {
@@ -1332,6 +1507,10 @@ export default function App() {
         setMainView('session');
         return;
       }
+      if (id === 'sftp') {
+        openSftpTab();
+        return;
+      }
       setNavSection(id);
       if (id === 'hosts' || id === 'snippets' || id === 'history') {
         localStorage.setItem(NAV_KEY, id);
@@ -1339,10 +1518,22 @@ export default function App() {
       }
       if (id !== 'snippets') setSnippetDetail(null);
       if (id !== 'history') setHistoryDetail(null);
-      if (id === 'snippets' || id === 'history') setHostDetail(null);
-      if (id === 'history') setSnippetDetail(null);
+      if (id !== 'hosts') setHostDetail(null);
     },
-    [openConfigEditor]
+    [openConfigEditor, openSftpTab]
+  );
+
+  const openSftpForHost = useCallback(
+    (host, opts = {}) => {
+      if (host?.alias) hostsApi.markRecent?.(host.alias);
+      openSftpTab({
+        host,
+        cwd: opts?.cwd || null,
+        useTailscale: Boolean(opts?.useTailscale),
+        forceNew: true,
+      });
+    },
+    [hostsApi, openSftpTab]
   );
 
   const setSessionHosts = useCallback((open) => {
@@ -1519,7 +1710,11 @@ export default function App() {
                         ? 'active'
                         : ''
                     } ${tab.kind === 'editor' ? 'editor-tab' : ''} ${
-                      tab.panes?.some((p) => p.useTailscale)
+                      tab.kind === 'sftp' ? 'sftp-tab' : ''
+                    } ${
+                      (tab.kind === 'terminal' &&
+                        tab.panes?.some((p) => p.useTailscale)) ||
+                      (tab.kind === 'sftp' && tab.sftp?.useTailscale)
                         ? 'is-tailscale'
                         : ''
                     }`}
@@ -1528,7 +1723,7 @@ export default function App() {
                     onDoubleClick={() => {
                       if (tab.kind === 'editor') return;
                       const name = prompt('Tab name', tab.title);
-                      if (name) renameTab(tab.id, name.trim());
+                      if (name) renameTab(tab.id, name.trim(), { custom: true });
                     }}
                   >
                     <span
@@ -1544,7 +1739,14 @@ export default function App() {
                     >
                       ×
                     </span>
-                    {tab.panes?.some((p) => p.useTailscale) && (
+                    {tab.kind === 'sftp' && (
+                      <span className="tab-sftp-icon" title="SFTP">
+                        <LuFolderSync size={12} aria-hidden="true" />
+                      </span>
+                    )}
+                    {((tab.kind === 'terminal' &&
+                      tab.panes?.some((p) => p.useTailscale)) ||
+                      (tab.kind === 'sftp' && tab.sftp?.useTailscale)) && (
                       <span
                         className="tab-ts-badge"
                         title="Running via Tailscale"
@@ -1615,6 +1817,7 @@ export default function App() {
             hostStatuses={sshHostStatuses}
             hostOsByAlias={hostOs.osByAlias}
             onConnect={connectSsh}
+            onOpenSftp={openSftpForHost}
             onCollapse={() => setSessionHosts(false)}
             onOpenEditHost={(host) => {
               setSnippetDetail(null);
@@ -1687,6 +1890,7 @@ export default function App() {
                   hostDetail?.mode === 'edit' ? hostDetail.host?.alias : null
                 }
                 onConnect={connectSsh}
+                onOpenSftp={openSftpForHost}
                 onOpenTerminal={(opts) => {
                   void addTab(opts || {});
                 }}
@@ -1741,6 +1945,12 @@ export default function App() {
                         window.dispatchEvent(new Event('ssh-hosts-changed'));
                       }}
                     />
+                  ) : tab.kind === 'sftp' ? (
+                    <SftpView
+                      hostsApi={hostsApi}
+                      launchTarget={tab.sftp?.alias ? tab.sftp : null}
+                      onMetaChange={(meta) => updateSftpTabMeta(tab.id, meta)}
+                    />
                   ) : tab._restoreExpected &&
                     (!tab.panes?.length ||
                       tab.panes.length < tab._restoreExpected) ? (
@@ -1770,6 +1980,7 @@ export default function App() {
                       onPaneCwd={(paneId, cwd) =>
                         updatePaneCwd(tab.id, paneId, cwd)
                       }
+                      onOpenSftp={openSftpForHost}
                     />
                   )}
                 </div>

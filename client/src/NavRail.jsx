@@ -1,5 +1,6 @@
 import {
   LuCode,
+  LuFolderSync,
   LuHistory,
   LuServer,
   LuSettings,
@@ -10,6 +11,11 @@ const ITEMS = [
     id: 'hosts',
     label: 'Hosts',
     icon: <LuServer size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'sftp',
+    label: 'SFTP',
+    icon: <LuFolderSync size={18} aria-hidden="true" />,
   },
   {
     id: 'snippets',

@@ -26,6 +26,7 @@ export function TerminalSplitView({
   registerSerializer,
   onPaneTitle,
   onPaneCwd,
+  onOpenSftp,
 }) {
   const panes = tab.panes || [];
   const direction = tab.direction || 'row';
@@ -161,6 +162,7 @@ export function TerminalSplitView({
             sshHost={pane.ssh || null}
             useTailscale={Boolean(pane.useTailscale)}
             cwd={pane.cwd || null}
+            onOpenSftp={onOpenSftp}
           />
         </div>
       </div>

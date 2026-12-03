@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { LuPencil } from 'react-icons/lu';
+import { LuChevronDown } from 'react-icons/lu';
 import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
@@ -20,6 +20,7 @@ export function SessionHostsRail({
   hostStatuses,
   hostOsByAlias,
   onConnect,
+  onOpenSftp,
   onCollapse,
   onOpenEditHost,
   onOpenDuplicateHost,
@@ -63,16 +64,18 @@ export function SessionHostsRail({
     });
   };
 
-  const openHostEdit = (e, host) => {
+  const openHostDropdown = (e, host) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!host.editable) {
-      alert(
-        'This host comes from an Include file or a multi-host entry. Use Config instead.'
-      );
-      return;
-    }
-    onOpenEditHost?.(host);
+    const rect =
+      e.currentTarget instanceof Element
+        ? e.currentTarget.getBoundingClientRect()
+        : null;
+    setCtxMenu({
+      x: rect ? rect.right - 12 : e.clientX,
+      y: rect ? rect.bottom + 4 : e.clientY,
+      host,
+    });
   };
 
   const onCtxAction = (actionId) => {
@@ -85,6 +88,14 @@ export function SessionHostsRail({
     }
     if (actionId === 'connect-ts') {
       connect(host, { useTailscale: true });
+      return;
+    }
+    if (actionId === 'sftp') {
+      onOpenSftp?.(host, { useTailscale: false });
+      return;
+    }
+    if (actionId === 'sftp-ts') {
+      onOpenSftp?.(host, { useTailscale: true });
       return;
     }
     if (actionId === 'edit') {
@@ -153,10 +164,13 @@ export function SessionHostsRail({
               const status = hostStatus(host.sshAlias || host.alias);
               const os = hostOsByAlias?.[host.sshAlias || host.alias];
               const meta = hostMeta(host);
+              const menuOpen = ctxMenu?.host?.alias === host.alias;
               return (
                 <div
                   key={host.alias}
-                  className={`session-host-row ${status ? `status-${status}` : ''}`}
+                  className={`session-host-row ${status ? `status-${status}` : ''} ${
+                    menuOpen ? 'menu-open' : ''
+                  }`}
                   role="button"
                   tabIndex={0}
                   onClick={() => connect(host)}
@@ -168,24 +182,29 @@ export function SessionHostsRail({
                     }
                   }}
                 >
-                  <HostOsBadge
-                    osId={os?.id}
-                    status={status}
-                    size={16}
-                    title={os?.pretty || os?.label || 'SSH'}
-                  />
-                  <div className="session-host-text">
-                    <div className="session-host-name" title={host.alias}>
-                      {host.alias}
-                    </div>
-                    <div className="session-host-meta" title={meta}>
-                      {meta}
+                  <div className="session-host-main">
+                    <HostOsBadge
+                      osId={os?.id}
+                      status={status}
+                      size={16}
+                      title={os?.pretty || os?.label || 'SSH'}
+                    />
+                    <div className="session-host-text">
+                      <div className="session-host-name" title={host.alias}>
+                        {host.alias}
+                      </div>
+                      <div className="session-host-meta" title={meta}>
+                        {meta}
+                      </div>
                     </div>
                   </div>
-                  <div className="session-host-actions">
+                  <div
+                    className="host-card-rail session-host-rail"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <button
                       type="button"
-                      className={`host-card-ts session-host-ts ${tsReady ? 'ready' : ''}`}
+                      className={`host-card-rail-btn ts ${tsReady ? 'ready' : ''}`}
                       title={
                         tsReady
                           ? `Connect to ${host.alias} via Tailscale`
@@ -198,17 +217,19 @@ export function SessionHostsRail({
                         connect(host, { useTailscale: true });
                       }}
                     >
-                      <TailscaleIcon size={13} />
+                      <TailscaleIcon size={12} />
                     </button>
                     <button
                       type="button"
-                      className="host-card-menu session-host-menu"
-                      title="Edit"
-                      aria-label={`Edit ${host.alias}`}
-                      onClick={(e) => openHostEdit(e, host)}
+                      className={`host-card-rail-btn more ${menuOpen ? 'open' : ''}`}
+                      title="More actions (SFTP, Edit, Delete)"
+                      aria-label={`More actions for ${host.alias}`}
+                      aria-haspopup="menu"
+                      aria-expanded={menuOpen}
+                      onClick={(e) => openHostDropdown(e, host)}
                       onContextMenu={(e) => openHostMenu(e, host)}
                     >
-                      <LuPencil size={14} aria-hidden="true" />
+                      <LuChevronDown size={12} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -222,8 +243,8 @@ export function SessionHostsRail({
           x={ctxMenu.x}
           y={ctxMenu.y}
           items={[
-            { id: 'connect', label: 'Connect (Direct)' },
-            { id: 'connect-ts', label: 'Connect with Tailscale' },
+            { id: 'sftp', label: 'SFTP' },
+            { id: 'sftp-ts', label: 'SFTP (Tailscale)' },
             { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },

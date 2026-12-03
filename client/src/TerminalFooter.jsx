@@ -59,6 +59,7 @@ export function TerminalFooter({
   sshHost = null,
   useTailscale = false,
   cwd = null,
+  onOpenSftp,
 }) {
   const [statsOpen, setStatsOpen] = useState(false);
   const [pkillOpen, setPkillOpen] = useState(false);
@@ -327,6 +328,24 @@ export function TerminalFooter({
         <div className="term-footer-right">
           {toolsReady && (
             <>
+              {sshHost && onOpenSftp && (
+                <button
+                  type="button"
+                  className="term-footer-stats-btn"
+                  onClick={() =>
+                    onOpenSftp(
+                      { alias: sshHost, sshAlias: sshHost },
+                      {
+                        cwd: effectiveCwd || null,
+                        useTailscale: effectiveTailscale,
+                      }
+                    )
+                  }
+                  title="Open dual-pane SFTP workspace for this host"
+                >
+                  SFTP
+                </button>
+              )}
               <button
                 type="button"
                 className={`term-footer-stats-btn ${filesOpen ? 'active' : ''}`}
