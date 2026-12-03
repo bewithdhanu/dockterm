@@ -79,6 +79,8 @@ spctl --assess --verbose=2 --type execute /path/to/DockTerm.app
 
 If `CSC_LINK` is unset, CI ad-hoc signs (`identity: "-"`). Users may need **System Settings → Privacy & Security → Open Anyway** once. That avoids the broken “damaged / Move to Trash” dialog.
 
+> **Saved SSH passwords & Keychain**: DockTerm encrypts saved SSH passwords via Electron `safeStorage` (macOS Keychain). With a consistent Developer ID certificate, macOS remembers Keychain access seamlessly across app updates; with ad-hoc builds, macOS may prompt once after an upgrade.
+
 ## Support the project
 
 Notarization costs are covered by your Apple Developer membership. Extra support is welcome on [Ko-fi](https://ko-fi.com/bewithdhanu).
