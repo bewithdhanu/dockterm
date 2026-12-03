@@ -157,6 +157,125 @@ export function resolveSshBin() {
  * @param {(ctx: { target: string, sshBin: string, identityArgs: string[] }) => Promise<T>} fn
  * @returns {Promise<T>}
  */
+/**
+ * Active OpenSSH ControlMaster sockets keyed by `${target}::${useTailscale ? 1 : 0}`.
+ * Allows background probes (Stats, Procs, Ports, pkill, Files, OS detect) to multiplex
+ * over an already-authenticated interactive SSH session — including password-auth,
+ * 2FA, and passphrase-protected key hosts — with zero re-authentication.
+ *
+ * @type {Map<string, Set<string>>}
+ */
+const activeControlSockets = new Map();
+
+function controlSocketKey(target, useTailscale) {
+  return `${String(target || '').trim()}::${useTailscale ? '1' : '0'}`;
+}
+
+function controlSocketDir() {
+  // Keep path short for macOS 104-byte Unix domain socket path limit.
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  const dir = path.join('/tmp', `dt-cm-${uid}`);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    /* ignore */
+  }
+  if (typeof process.getuid === 'function') {
+    const st = fs.lstatSync(dir);
+    if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== process.getuid()) {
+      throw new Error('Unsafe ControlMaster directory');
+    }
+  }
+  return dir;
+}
+
+/**
+ * Allocate and register a per-session ControlMaster Unix socket (POSIX only).
+ * Returns `{ args, path, cleanup }` to pass into interactive `ssh` PTY spawn.
+ */
+export function prepareSshControlMaster(alias, { useTailscale = false } = {}) {
+  if (process.platform === 'win32') {
+    return { args: [], path: null, cleanup: () => {} };
+  }
+  const target = resolveSshConnectTarget(alias);
+  let sockPath;
+  try {
+    const dir = controlSocketDir();
+    sockPath = path.join(dir, `${process.pid}-${randomBytes(6).toString('hex')}.sock`);
+  } catch {
+    return { args: [], path: null, cleanup: () => {} };
+  }
+
+  const key = controlSocketKey(target, useTailscale);
+  let set = activeControlSockets.get(key);
+  if (!set) {
+    set = new Set();
+    activeControlSockets.set(key, set);
+  }
+  set.add(sockPath);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    const cur = activeControlSockets.get(key);
+    if (cur) {
+      cur.delete(sockPath);
+      if (cur.size === 0) activeControlSockets.delete(key);
+    }
+    try {
+      if (fs.existsSync(sockPath)) fs.unlinkSync(sockPath);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  return {
+    path: sockPath,
+    args: [
+      '-o',
+      'ControlMaster=auto',
+      '-o',
+      `ControlPath=${sockPath}`,
+      '-o',
+      'ControlPersist=no',
+    ],
+    cleanup,
+  };
+}
+
+/**
+ * Find an existing live ControlMaster socket on disk for `(alias, useTailscale)`.
+ */
+export function getActiveSshControlSocket(alias, { useTailscale = false } = {}) {
+  if (process.platform === 'win32') return null;
+  let target;
+  try {
+    target = resolveSshConnectTarget(alias);
+  } catch {
+    return null;
+  }
+  const candidates = [
+    activeControlSockets.get(controlSocketKey(target, useTailscale)),
+    // If route flag wasn't specified or differs, fall back only if same target has a live socket
+    ...(useTailscale ? [] : [activeControlSockets.get(controlSocketKey(target, true))]),
+  ];
+  for (const set of candidates) {
+    if (!set) continue;
+    // Prefer most recently opened session socket
+    const list = [...set].reverse();
+    for (const sockPath of list) {
+      try {
+        if (fs.existsSync(sockPath)) return sockPath;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return null;
+}
+
 export async function withSshBatchSession(
   alias,
   fn,
@@ -166,9 +285,24 @@ export async function withSshBatchSession(
   if (/[\s;|&$`<>\r\n]/.test(target)) {
     throw new Error('Invalid SSH host alias');
   }
+
+  const controlPath = getActiveSshControlSocket(target, { useTailscale });
+  if (controlPath) {
+    return fn({
+      target,
+      sshBin: resolveSshBin(),
+      identityArgs: [
+        '-o',
+        'ControlMaster=no',
+        '-o',
+        `ControlPath=${controlPath}`,
+      ],
+    });
+  }
+
   if (hostUsesPassword(target)) {
     throw new Error(
-      'Background SSH commands are unavailable for password-authenticated hosts (use an SSH key)'
+      'Open an active SSH session to this password-authenticated host first (or use an SSH key)'
     );
   }
   const tailscaleArgs = getTailscaleSshProxyArgs({ useTailscale });
@@ -183,6 +317,10 @@ export async function withSshBatchSession(
       target,
       sshBin: resolveSshBin(),
       identityArgs: [
+        '-o',
+        'ControlMaster=no',
+        '-o',
+        'ControlPath=none',
         ...tailscaleArgs,
         ...sshIdentityArgs(prepared?.path),
       ],

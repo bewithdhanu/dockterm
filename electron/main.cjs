@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
 const {
   parseOpenRequestsFromArgv,
   parseOpenRequestFromUrl,
@@ -39,44 +39,109 @@ const LOGIN_START_DELAY_MS = 4000;
 const SERVER_AUTH_TOKEN = crypto.randomBytes(32).toString('hex');
 let cachedVaultKey = null;
 
+function isAdHocSignedMac() {
+  if (process.platform !== 'darwin') return false;
+  if (!app.isPackaged) return true;
+  try {
+    const res = spawnSync('codesign', ['-dv', app.getPath('exe')], {
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+    if (/Signature=adhoc/i.test(out)) return true;
+    if (/Authority=Developer ID Application|Authority=Apple Development/i.test(out)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function getOrCreateLocalVaultKey(dir) {
+  const localKeyPath = path.join(dir, 'vault.local.key');
+  if (fs.existsSync(localKeyPath)) {
+    const existing = fs.readFileSync(localKeyPath, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/i.test(existing)) {
+      return existing;
+    }
+    logLine('vault.local.key invalid; regenerating');
+  }
+  const fresh = crypto.randomBytes(32).toString('hex');
+  const tmp = `${localKeyPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${fresh}\n`, { mode: 0o600 });
+  fs.renameSync(tmp, localKeyPath);
+  try {
+    fs.chmodSync(localKeyPath, 0o600);
+  } catch {
+    /* Windows */
+  }
+  return fresh;
+}
+
 /**
- * Load or generate a 32-byte AES-256 vault key protected by Electron safeStorage
- * (macOS Keychain / Windows DPAPI / Linux Secret Service).
+ * Load or generate a 32-byte AES-256 vault key.
+ * Uses Electron safeStorage (macOS Keychain / Windows DPAPI / Linux Secret Service)
+ * on signed builds, and falls back to a 0600 key in userData on ad-hoc macOS builds
+ * (where every rebuild changes CDHash and triggers Keychain denial) or when
+ * safeStorage is unavailable.
  */
 function getOrCreateVaultKey() {
   if (cachedVaultKey !== null) return cachedVaultKey;
+  const dir = app.getPath('userData');
   try {
-    if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
-      logLine('safeStorage unavailable; password vault encryption disabled');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  } catch {
+    /* ignore */
+  }
+
+  if (isAdHocSignedMac()) {
+    try {
+      cachedVaultKey = getOrCreateLocalVaultKey(dir);
+      logLine('Ad-hoc macOS build; using 0600 local vault key');
+      return cachedVaultKey;
+    } catch (err) {
+      logLine(`Local vault key setup failed: ${err?.message || err}`);
       cachedVaultKey = '';
       return cachedVaultKey;
     }
-    const dir = app.getPath('userData');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const keyPath = path.join(dir, 'vault.key');
-    if (fs.existsSync(keyPath)) {
-      const enc = fs.readFileSync(keyPath);
-      const dec = safeStorage.decryptString(enc).trim();
-      if (/^[0-9a-f]{64}$/i.test(dec)) {
-        cachedVaultKey = dec;
-        return cachedVaultKey;
+  }
+
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      const keyPath = path.join(dir, 'vault.key');
+      if (fs.existsSync(keyPath)) {
+        const enc = fs.readFileSync(keyPath);
+        const dec = safeStorage.decryptString(enc).trim();
+        if (/^[0-9a-f]{64}$/i.test(dec)) {
+          cachedVaultKey = dec;
+          return cachedVaultKey;
+        }
+        logLine('vault.key invalid; regenerating');
       }
-      logLine('vault.key invalid; regenerating');
+      const fresh = crypto.randomBytes(32).toString('hex');
+      const enc = safeStorage.encryptString(fresh);
+      const tmp = `${keyPath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, enc, { mode: 0o600 });
+      fs.renameSync(tmp, keyPath);
+      try {
+        fs.chmodSync(keyPath, 0o600);
+      } catch {
+        /* Windows */
+      }
+      cachedVaultKey = fresh;
+      return cachedVaultKey;
     }
-    const fresh = crypto.randomBytes(32).toString('hex');
-    const enc = safeStorage.encryptString(fresh);
-    const tmp = `${keyPath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, enc, { mode: 0o600 });
-    fs.renameSync(tmp, keyPath);
-    try {
-      fs.chmodSync(keyPath, 0o600);
-    } catch {
-      /* Windows */
-    }
-    cachedVaultKey = fresh;
+    logLine('safeStorage unavailable; falling back to 0600 local vault key');
+  } catch (err) {
+    logLine(`safeStorage vault setup failed (${err?.message || err}); falling back to local vault key`);
+  }
+
+  try {
+    cachedVaultKey = getOrCreateLocalVaultKey(dir);
     return cachedVaultKey;
   } catch (err) {
-    logLine(`Vault key setup failed: ${err?.message || err}`);
+    logLine(`Local vault key setup failed: ${err?.message || err}`);
     cachedVaultKey = '';
     return cachedVaultKey;
   }

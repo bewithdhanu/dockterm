@@ -94,7 +94,22 @@ function readRawFile() {
     : null;
 }
 
-function readStore({ throwIfLocked = false } = {}) {
+function backupLockedVault(file) {
+  try {
+    if (!fs.existsSync(file)) return;
+    const backup = `${file}.locked.${Date.now()}.bak`;
+    fs.copyFileSync(file, backup);
+    try {
+      fs.chmodSync(backup, 0o600);
+    } catch {
+      /* Windows */
+    }
+  } catch {
+    /* ignore backup errors */
+  }
+}
+
+function readStore({ throwIfLocked = false, resetIfKeyMismatch = false } = {}) {
   const key = getVaultKey();
   let raw;
   try {
@@ -116,6 +131,10 @@ function readStore({ throwIfLocked = false } = {}) {
     try {
       return decryptPayload(raw, key);
     } catch {
+      if (resetIfKeyMismatch) {
+        backupLockedVault(storePath());
+        return {};
+      }
       if (throwIfLocked) {
         throw new Error('Could not decrypt saved SSH passwords');
       }
@@ -180,7 +199,7 @@ export function setHostPassword(sshAlias, password) {
   if (/[\r\n\0]/.test(secret)) {
     throw new Error('Password cannot contain line breaks');
   }
-  const data = readStore({ throwIfLocked: true });
+  const data = readStore({ throwIfLocked: true, resetIfKeyMismatch: true });
   data[key] = secret;
   writeStore(data);
 }
@@ -188,7 +207,7 @@ export function setHostPassword(sshAlias, password) {
 export function deleteHostPassword(sshAlias) {
   const key = keyFor(sshAlias);
   if (!key) return;
-  const data = readStore({ throwIfLocked: true });
+  const data = readStore({ throwIfLocked: false });
   if (!(key in data)) return;
   delete data[key];
   writeStore(data);
@@ -198,7 +217,7 @@ export function renameHostPassword(fromAlias, toAlias) {
   const from = keyFor(fromAlias);
   const to = keyFor(toAlias);
   if (!from || !to || from === to) return;
-  const data = readStore({ throwIfLocked: true });
+  const data = readStore({ throwIfLocked: false });
   if (!(from in data)) return;
   data[to] = data[from];
   delete data[from];

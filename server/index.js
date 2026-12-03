@@ -80,6 +80,7 @@ import { detectHostOs } from './detectHostOs.js';
 import {
   hostUsesPassword,
   prepareIdentityForAlias,
+  prepareSshControlMaster,
   sshIdentityArgs,
   sshPasswordArgs,
 } from './sshSessionIdentity.js';
@@ -756,7 +757,13 @@ function releasePtyExtras(term) {
   } catch {
     /* ignore */
   }
+  try {
+    term.__cleanupControlMaster?.();
+  } catch {
+    /* ignore */
+  }
   term.__cleanupIdentity = null;
+  term.__cleanupControlMaster = null;
   term.__savedPassword = null;
 }
 
@@ -809,6 +816,7 @@ function createSshPty(
   }
 
   const tailscaleArgs = getTailscaleSshProxyArgs({ useTailscale });
+  const controlMaster = prepareSshControlMaster(alias, { useTailscale });
   const args = [
     '-o',
     'LogLevel=INFO',
@@ -818,6 +826,7 @@ function createSshPty(
     'ConnectTimeout=30',
     '-o',
     'ConnectionAttempts=1',
+    ...controlMaster.args,
     ...tailscaleArgs,
     ...(passwordAuth ? sshPasswordArgs() : sshIdentityArgs(identityPath)),
     alias,
@@ -840,6 +849,11 @@ function createSshPty(
     } catch {
       /* ignore */
     }
+    try {
+      controlMaster.cleanup?.();
+    } catch {
+      /* ignore */
+    }
     throw err;
   }
 
@@ -849,6 +863,7 @@ function createSshPty(
   term.__cwd = remoteCwd || null;
   term.__useTailscale = Boolean(useTailscale);
   term.__cleanupIdentity = identityCleanup;
+  term.__cleanupControlMaster = controlMaster.cleanup;
   if (passwordAuth) {
     term.__savedPassword = getHostPassword(alias);
   }
