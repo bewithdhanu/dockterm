@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
-import { LuCheck, LuCopy, LuEye, LuEyeOff } from 'react-icons/lu';
+import {
+  LuCheck,
+  LuChevronDown,
+  LuChevronUp,
+  LuCopy,
+  LuEye,
+  LuEyeOff,
+  LuRefreshCw,
+  LuX,
+} from 'react-icons/lu';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { SerializeAddon } from '@xterm/addon-serialize';
+import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
+import { PasteGuardModal, evaluatePasteSafety } from './PasteGuardModal.jsx';
 import { MAX_SCROLLBACK_ROWS } from './sessionPersist.js';
 import {
   TERM_THEME_EVENT,
@@ -488,23 +499,38 @@ export function TerminalPane({
   onTitle,
   onCwd,
   onClose,
+  onReconnect,
+  onSendInput,
   initialScrollback,
   isSsh = false,
   sshStatus = null,
   sshHost = null,
+  alive = true,
+  hostEnv = '',
 }) {
   const containerRef = useRef(null);
   const termRef = useRef(null);
   const fitRef = useRef(null);
   const serializeRef = useRef(null);
+  const searchAddonRef = useRef(null);
+  const searchInputRef = useRef(null);
   const onTitleRef = useRef(onTitle);
   const onCwdRef = useRef(onCwd);
+  const onSendInputRef = useRef(onSendInput);
+  const onReconnectRef = useRef(onReconnect);
+  const hostEnvRef = useRef(hostEnv);
   const sendRef = useRef(send);
   const activeRef = useRef(active);
   const initialScrollbackRef = useRef(initialScrollback);
   const hasHistoryRef = useRef(Boolean(initialScrollback));
   const sshStatusRef = useRef(sshStatus);
   const sshHostRef = useRef(sshHost);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCase, setSearchCase] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchResult, setSearchResult] = useState(null); // { resultIndex, resultCount } | null
+  const [pasteGuard, setPasteGuard] = useState(null); // { text, safety } | null
   const passwordInputRef = useRef(null);
   const [passwordDraft, setPasswordDraft] = useState('');
   const [passwordVisible, setPasswordVisible] = useState(false);
@@ -541,6 +567,9 @@ export function TerminalPane({
 
   onTitleRef.current = onTitle;
   onCwdRef.current = onCwd;
+  onSendInputRef.current = onSendInput;
+  onReconnectRef.current = onReconnect;
+  hostEnvRef.current = hostEnv;
   sendRef.current = send;
   activeRef.current = active;
   sshStatusRef.current = sshStatus;
@@ -671,22 +700,47 @@ export function TerminalPane({
 
     const fit = new FitAddon();
     const serializeAddon = new SerializeAddon();
+    const searchAddon = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon(openTerminalLink));
     term.loadAddon(serializeAddon);
+    term.loadAddon(searchAddon);
     term.open(el);
     termRef.current = term;
     fitRef.current = fit;
     serializeRef.current = serializeAddon;
+    searchAddonRef.current = searchAddon;
+
+    const searchResDisp = searchAddon.onDidChangeResults((ev) => {
+      if (!ev) {
+        setSearchResult(null);
+        return;
+      }
+      setSearchResult({
+        resultIndex: ev.resultIndex,
+        resultCount: ev.resultCount,
+      });
+    });
 
     let pasteLock = false;
-    const pasteOnce = (text) => {
+    const pasteDirect = (text) => {
       if (!text || pasteLock) return;
       pasteLock = true;
       term.paste(text);
       setTimeout(() => {
         pasteLock = false;
       }, 50);
+    };
+    const pasteOnce = (text) => {
+      if (!text || pasteLock) return;
+      const safety = evaluatePasteSafety(text, {
+        isProd: hostEnvRef.current === 'prod',
+      });
+      if (safety.shouldConfirm && !divertRef.current) {
+        setPasteGuard({ text, safety });
+        return;
+      }
+      pasteDirect(text);
     };
 
     // xterm selection is not DOM text — handle clipboard ourselves.
@@ -707,6 +761,20 @@ export function TerminalPane({
         return false;
       }
 
+      // ⌘F / Ctrl+Shift+F → open terminal scrollback search
+      if (
+        (primary && key === 'f' && !ev.altKey && (mac || ev.shiftKey)) ||
+        (ev.ctrlKey && ev.shiftKey && key === 'f')
+      ) {
+        ev.preventDefault();
+        setSearchOpen(true);
+        setTimeout(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        }, 10);
+        return false;
+      }
+
       // Paste shortcuts: block xterm from treating them as input; paste is done
       // via the native `paste` event and/or dockterm:clipboard (Electron menu).
       if (
@@ -718,6 +786,37 @@ export function TerminalPane({
 
       return true;
     });
+
+    const onExportTranscript = (e) => {
+      if (e?.detail?.id !== id) return;
+      try {
+        const buf = term.buffer?.active;
+        const lines = [];
+        if (buf) {
+          for (let i = 0; i < buf.length; i += 1) {
+            const line = buf.getLine(i);
+            if (!line) continue;
+            lines.push(line.translateToString(true));
+          }
+        }
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+        const hostName = sshHostRef.current || 'local';
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        const header = `# DockTerm Session Transcript\n\n- **Host**: \`${hostName}\`\n- **Exported**: ${new Date().toISOString()}\n\n\`\`\`text\n${lines.join('\n')}\n\`\`\`\n`;
+        const blob = new Blob([header], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `dockterm-${hostName.replace(/[^A-Za-z0-9._-]/g, '_')}-${stamp}.md`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('dockterm:export-transcript', onExportTranscript);
 
     const onCopy = (e) => {
       if (!term.hasSelection()) return;
@@ -786,7 +885,11 @@ export function TerminalPane({
     };
 
     const dataDisp = term.onData((data) => {
-      sendRef.current({ type: 'input', id, data });
+      if (onSendInputRef.current) {
+        onSendInputRef.current(id, data);
+      } else {
+        sendRef.current({ type: 'input', id, data });
+      }
 
       // Don't record while SSH is still handshaking (password / host key noise)
       // or inside full-screen TUI apps (vim, nano, less, htop, etc.).
@@ -995,6 +1098,8 @@ export function TerminalPane({
       el.removeEventListener('copy', onCopy);
       el.removeEventListener('paste', onPaste);
       window.removeEventListener('dockterm:clipboard', onAppClipboard);
+      window.removeEventListener('dockterm:export-transcript', onExportTranscript);
+      searchResDisp.dispose();
       dataDisp.dispose();
       titleDisp.dispose();
       unregister();
@@ -1339,15 +1444,195 @@ export function TerminalPane({
     logCopiedTimerRef.current = setTimeout(() => setLogCopied(false), 1200);
   };
 
+  // Re-run search when query or flags change
+  useEffect(() => {
+    const addon = searchAddonRef.current;
+    if (!addon) return;
+    if (!searchOpen || !searchQuery) {
+      try {
+        addon.clearDecorations();
+      } catch {
+        /* ignore */
+      }
+      setSearchResult(null);
+      return;
+    }
+    try {
+      addon.findNext(searchQuery, {
+        caseSensitive: searchCase,
+        regex: searchRegex,
+        incremental: true,
+        decorations: {
+          matchBackground: '#3b82f655',
+          matchBorder: '#60a5fa88',
+          activeMatchBackground: '#f59e0b99',
+          activeMatchBorder: '#fbbf24',
+        },
+      });
+    } catch {
+      /* invalid regex while typing */
+    }
+  }, [searchOpen, searchQuery, searchCase, searchRegex]);
+
+  const runFind = (dir) => {
+    const addon = searchAddonRef.current;
+    if (!addon || !searchQuery) return;
+    const opts = {
+      caseSensitive: searchCase,
+      regex: searchRegex,
+      decorations: {
+        matchBackground: '#3b82f655',
+        matchBorder: '#60a5fa88',
+        activeMatchBackground: '#f59e0b99',
+        activeMatchBorder: '#fbbf24',
+      },
+    };
+    try {
+      if (dir === 'prev') addon.findPrevious(searchQuery, opts);
+      else addon.findNext(searchQuery, opts);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    try {
+      searchAddonRef.current?.clearDecorations();
+      termRef.current?.focus();
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const showReconnectBanner =
+    isSsh &&
+    alive === false &&
+    sshStatus !== 'connecting' &&
+    (!overlay || overlay.mode !== 'connecting');
+
   return (
     <div
       className={`terminal-host-wrap${
         isSsh && (sshStatus === 'connecting' || sshStatus === 'error')
           ? ' is-connecting'
           : ''
-      }`}
+      }${hostEnv ? ` term-env-${hostEnv}` : ''}`}
     >
       <div className="terminal-host" ref={containerRef} />
+
+      {searchOpen && (
+        <div
+          className="term-search-bar"
+          role="search"
+          aria-label="Search terminal scrollback"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              closeSearch();
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              runFind(e.shiftKey ? 'prev' : 'next');
+            }
+          }}
+        >
+          <input
+            ref={searchInputRef}
+            className="term-search-input"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Find in terminal…"
+            spellCheck={false}
+            autoFocus
+          />
+          {searchQuery ? (
+            <span className="term-search-count">
+              {searchResult && searchResult.resultCount > 0
+                ? `${searchResult.resultIndex + 1}/${searchResult.resultCount}`
+                : '0/0'}
+            </span>
+          ) : null}
+          <button
+            type="button"
+            className={`term-search-flag ${searchCase ? 'active' : ''}`}
+            onClick={() => setSearchCase((v) => !v)}
+            title="Match case"
+          >
+            Aa
+          </button>
+          <button
+            type="button"
+            className={`term-search-flag ${searchRegex ? 'active' : ''}`}
+            onClick={() => setSearchRegex((v) => !v)}
+            title="Use regular expression"
+          >
+            .*
+          </button>
+          <button
+            type="button"
+            className="term-search-nav"
+            onClick={() => runFind('prev')}
+            title="Previous match (⇧↵)"
+          >
+            <LuChevronUp size={14} />
+          </button>
+          <button
+            type="button"
+            className="term-search-nav"
+            onClick={() => runFind('next')}
+            title="Next match (↵)"
+          >
+            <LuChevronDown size={14} />
+          </button>
+          <button
+            type="button"
+            className="term-search-nav"
+            onClick={closeSearch}
+            title="Close (Esc)"
+          >
+            <LuX size={14} />
+          </button>
+        </div>
+      )}
+
+      {showReconnectBanner && onReconnect && (
+        <div className="term-reconnect-banner" role="status">
+          <span>
+            Connection to <strong>{sshHost || 'host'}</strong> closed — scrollback preserved.
+          </span>
+          <button
+            type="button"
+            className="btn btn-xs primary"
+            onClick={() => onReconnect()}
+          >
+            <LuRefreshCw size={12} /> Reconnect
+          </button>
+        </div>
+      )}
+
+      {pasteGuard && (
+        <PasteGuardModal
+          initialText={pasteGuard.text}
+          hostLabel={sshHost || 'Local terminal'}
+          safety={pasteGuard.safety}
+          onSend={(payload) => {
+            try {
+              termRef.current?.paste(payload);
+              termRef.current?.focus();
+            } catch {
+              /* ignore */
+            }
+          }}
+          onClose={() => {
+            setPasteGuard(null);
+            try {
+              termRef.current?.focus();
+            } catch {
+              /* ignore */
+            }
+          }}
+        />
+      )}
       {overlay && banner && (
         <div
           className={`ssh-connect-toast mode-${banner.kind}`}

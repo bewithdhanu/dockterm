@@ -104,7 +104,8 @@ function SnippetFormPanel({ mode, initial, onClose, onSaved }) {
           />
         </label>
         <p className="modal-hint">
-          Multi-line commands paste and run on the active terminal.
+          Supports parameters like <code>{'{{service}}'}</code> or{' '}
+          <code>{'{{lines:100}}'}</code> — prompted before running.
         </p>
         <div className="side-form-actions">
           <button

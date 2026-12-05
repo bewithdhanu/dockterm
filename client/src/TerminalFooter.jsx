@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LuSearch, LuX } from 'react-icons/lu';
+import { LuDownload, LuRefreshCw, LuSearch, LuX } from 'react-icons/lu';
 import { FileManagerPanel } from './FileManagerPanel.jsx';
+import { RemoteOpsPanel } from './RemoteOpsPanel.jsx';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
 
 const TOP_PROCS = 25;
@@ -60,11 +61,13 @@ export function TerminalFooter({
   useTailscale = false,
   cwd = null,
   onOpenSftp,
+  onReconnect,
 }) {
   const [statsOpen, setStatsOpen] = useState(false);
   const [pkillOpen, setPkillOpen] = useState(false);
   const [procsOpen, setProcsOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [opsOpen, setOpsOpen] = useState(false);
   const [stats, setStats] = useState(null);
   const [procs, setProcs] = useState([]);
   const [ports, setPorts] = useState([]);
@@ -136,6 +139,7 @@ export function TerminalFooter({
     setPkillOpen(false);
     setProcsOpen(false);
     setFilesOpen(false);
+    setOpsOpen(false);
   }, [toolsReady]);
 
   const statusLabel = !connected
@@ -159,7 +163,7 @@ export function TerminalFooter({
   const inRate = stats?.inRate ?? 0;
   const outRate = stats?.outRate ?? 0;
   const panelOpen =
-    toolsReady && (statsOpen || pkillOpen || procsOpen || filesOpen);
+    toolsReady && (statsOpen || pkillOpen || procsOpen || filesOpen || opsOpen);
   const effectiveCwd = cwd || stats?.cwd || null;
 
   const sortedProcs = useMemo(() => {
@@ -275,6 +279,7 @@ export function TerminalFooter({
     setStatsOpen(which === 'stats' ? (v) => !v : false);
     setPkillOpen(which === 'pkill' ? (v) => !v : false);
     setProcsOpen(which === 'procs' ? (v) => !v : false);
+    setOpsOpen(which === 'ops' ? (v) => !v : false);
     if (which === 'files') {
       setFilesOpen((v) => {
         const next = !v;
@@ -326,6 +331,17 @@ export function TerminalFooter({
           </span>
         </div>
         <div className="term-footer-right">
+          {sessionDown && sshHost && onReconnect && (
+            <button
+              type="button"
+              className="term-footer-stats-btn active"
+              onClick={() => onReconnect()}
+              title="Reconnect SSH session"
+            >
+              <LuRefreshCw size={11} style={{ marginRight: 4 }} />
+              Reconnect
+            </button>
+          )}
           {toolsReady && (
             <>
               {sshHost && onOpenSftp && (
@@ -341,9 +357,23 @@ export function TerminalFooter({
                       }
                     )
                   }
-                  title="Open dual-pane SFTP workspace for this host"
+                  title={
+                    effectiveCwd
+                      ? `Open dual-pane SFTP at ${effectiveCwd}`
+                      : 'Open dual-pane SFTP workspace for this host'
+                  }
                 >
                   SFTP
+                </button>
+              )}
+              {sshHost && (
+                <button
+                  type="button"
+                  className={`term-footer-stats-btn ${opsOpen ? 'active' : ''}`}
+                  onClick={() => openPanel('ops')}
+                  title="Docker containers & systemd services inspector"
+                >
+                  Ops
                 </button>
               )}
               <button
@@ -378,10 +408,35 @@ export function TerminalFooter({
               >
                 Stats
               </button>
+              <button
+                type="button"
+                className="term-footer-stats-btn"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent('dockterm:export-transcript', { detail: { id } })
+                  )
+                }
+                title="Export terminal session transcript (.md)"
+              >
+                <LuDownload size={11} />
+              </button>
             </>
           )}
         </div>
       </div>
+
+      {opsOpen && sshHost && (
+        <div className="term-footer-panel term-ops-footer-panel">
+          <RemoteOpsPanel
+            alias={sshHost}
+            useTailscale={effectiveTailscale}
+            onExecInTerminal={(cmd) =>
+              sendRef.current({ type: 'input', id, data: cmd })
+            }
+            onClose={() => setOpsOpen(false)}
+          />
+        </div>
+      )}
 
       {filesOpen && (
         <div className="term-footer-panel term-files-footer-panel">

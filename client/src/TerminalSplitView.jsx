@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { LuRadio } from 'react-icons/lu';
 import { TerminalPane } from './TerminalPane.jsx';
 import { TerminalFooter } from './TerminalFooter.jsx';
 
@@ -27,6 +28,10 @@ export function TerminalSplitView({
   onPaneTitle,
   onPaneCwd,
   onOpenSftp,
+  onReconnectPane,
+  hostMeta = {},
+  broadcast = false,
+  onToggleBroadcast,
 }) {
   const panes = tab.panes || [];
   const direction = tab.direction || 'row';
@@ -110,13 +115,31 @@ export function TerminalSplitView({
     });
   }, []);
 
+  const handlePaneInput = useCallback(
+    (sourcePaneId, data) => {
+      if (broadcast && panes.length > 1) {
+        for (const p of panes) {
+          if (p.alive !== false) {
+            send({ type: 'input', id: p.id, data });
+          }
+        }
+        return;
+      }
+      send({ type: 'input', id: sourcePaneId, data });
+    },
+    [broadcast, panes, send]
+  );
+
   const nodes = [];
   panes.forEach((pane, index) => {
     const focused = focusedPaneId === pane.id;
+    const env = pane.ssh ? hostMeta[pane.ssh]?.env || '' : '';
     nodes.push(
       <div
         key={pane.id}
-        className={`split-pane ${focused ? 'focused' : ''}`}
+        className={`split-pane ${focused ? 'focused' : ''} ${
+          broadcast && panes.length > 1 ? 'broadcast-on' : ''
+        } ${env ? `split-env-${env}` : ''}`}
         style={{ flexGrow: sizes[index] ?? 1, flexBasis: 0, flexShrink: 1 }}
         onMouseDown={() => onFocusPane(pane.id)}
       >
@@ -141,15 +164,23 @@ export function TerminalSplitView({
               active={active && focused}
               visible={active}
               send={send}
+              onSendInput={handlePaneInput}
               registerHandlers={registerHandlers}
               registerSerializer={registerSerializer}
               initialScrollback={pane.scrollback}
               isSsh={Boolean(pane.ssh || pane.kind === 'ssh')}
               sshStatus={pane.sshStatus || null}
               sshHost={pane.ssh || null}
+              alive={pane.alive !== false}
+              hostEnv={env}
               onTitle={(title) => onPaneTitle?.(pane.id, title)}
               onCwd={(cwd) => onPaneCwd?.(pane.id, cwd)}
               onClose={() => onClosePane?.(pane.id)}
+              onReconnect={
+                pane.ssh && onReconnectPane
+                  ? () => onReconnectPane(tab.id, pane.id)
+                  : null
+              }
             />
           </div>
           <TerminalFooter
@@ -163,6 +194,11 @@ export function TerminalSplitView({
             useTailscale={Boolean(pane.useTailscale)}
             cwd={pane.cwd || null}
             onOpenSftp={onOpenSftp}
+            onReconnect={
+              pane.ssh && onReconnectPane
+                ? () => onReconnectPane(tab.id, pane.id)
+                : null
+            }
           />
         </div>
       </div>
@@ -189,13 +225,32 @@ export function TerminalSplitView({
   });
 
   return (
-    <div
-      ref={gridRef}
-      className={`split-grid split-${direction}${
-        panes.length > 1 ? ' split-multi' : ''
-      }`}
-    >
-      {nodes}
+    <div className="split-wrap">
+      {panes.length > 1 && onToggleBroadcast ? (
+        <div className={`split-broadcast-bar ${broadcast ? 'on' : ''}`}>
+          <button
+            type="button"
+            className={`broadcast-toggle-btn ${broadcast ? 'on' : ''}`}
+            onClick={() => onToggleBroadcast(tab.id)}
+            title="Send typed input and snippets simultaneously to all panes in this split"
+          >
+            <LuRadio size={13} aria-hidden="true" />
+            <span>
+              {broadcast
+                ? `Broadcast ON — typing to all ${panes.length} panes`
+                : `Broadcast Input (${panes.length} panes)`}
+            </span>
+          </button>
+        </div>
+      ) : null}
+      <div
+        ref={gridRef}
+        className={`split-grid split-${direction}${
+          panes.length > 1 ? ' split-multi' : ''
+        }`}
+      >
+        {nodes}
+      </div>
     </div>
   );
 }

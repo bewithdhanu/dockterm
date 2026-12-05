@@ -45,14 +45,31 @@ export function useSshHosts() {
   const [exists, setExists] = useState(true);
   const [sort, setSort] = useState(readSort);
   const [recent, setRecent] = useState(readRecent);
+  const [hostMeta, setHostMetaState] = useState({});
+
+  const loadMeta = useCallback(async () => {
+    try {
+      const res = await fetch('/api/host-meta');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.meta && typeof data.meta === 'object') {
+        setHostMetaState(data.meta);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/ssh-hosts');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
+      const [hostsRes] = await Promise.all([
+        fetch('/api/ssh-hosts'),
+        loadMeta(),
+      ]);
+      if (!hostsRes.ok) throw new Error(`HTTP ${hostsRes.status}`);
+      const data = await hostsRes.json();
       setHosts(Array.isArray(data.hosts) ? data.hosts : []);
       if (data.configPath) setConfigPath(data.configPath);
       setExists(data.exists !== false);
@@ -62,7 +79,46 @@ export function useSshHosts() {
     } finally {
       setLoading(false);
     }
+  }, [loadMeta]);
+
+  const getHostMeta = useCallback(
+    (alias) => {
+      if (!alias) return { favorite: false, group: '', env: '', tags: [] };
+      return hostMeta[alias] || { favorite: false, group: '', env: '', tags: [] };
+    },
+    [hostMeta]
+  );
+
+  const saveHostMeta = useCallback(async (alias, patch) => {
+    const key = String(alias || '').trim();
+    if (!key) return;
+    const res = await fetch(`/api/host-meta/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.all) {
+      setHostMetaState(data.all);
+    }
+    return data;
   }, []);
+
+  const toggleFavorite = useCallback(
+    async (alias) => {
+      const cur = hostMeta[alias]?.favorite || false;
+      return saveHostMeta(alias, { favorite: !cur });
+    },
+    [hostMeta, saveHostMeta]
+  );
+
+  const groups = useMemo(() => {
+    const set = new Set();
+    for (const m of Object.values(hostMeta)) {
+      if (m?.group) set.add(m.group);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  }, [hostMeta]);
 
   useEffect(() => {
     load();
@@ -120,29 +176,48 @@ export function useSshHosts() {
   }, []);
 
   const filterSort = useCallback(
-    (query) => {
+    (query, { groupFilter = '', envFilter = '', favoritesOnly = false } = {}) => {
       const q = String(query || '')
         .trim()
         .toLowerCase();
-      let list = !q
-        ? [...hosts]
-        : hosts.filter(
-            (h) =>
-              h.alias.toLowerCase().includes(q) ||
-              (h.hostName && h.hostName.toLowerCase().includes(q)) ||
-              (h.user && h.user.toLowerCase().includes(q))
-          );
+      let list = hosts.filter((h) => {
+        const meta = hostMeta[h.alias] || {};
+        if (favoritesOnly && !meta.favorite) return false;
+        if (groupFilter && meta.group !== groupFilter) return false;
+        if (envFilter && meta.env !== envFilter) return false;
+        if (!q) return true;
+        return (
+          h.alias.toLowerCase().includes(q) ||
+          (h.hostName && h.hostName.toLowerCase().includes(q)) ||
+          (h.user && h.user.toLowerCase().includes(q)) ||
+          (meta.group && meta.group.toLowerCase().includes(q)) ||
+          (meta.env && meta.env.toLowerCase().includes(q)) ||
+          (Array.isArray(meta.tags) && meta.tags.some((t) => t.toLowerCase().includes(q)))
+        );
+      });
+
+      const byFav = (a, b) => {
+        const fa = hostMeta[a.alias]?.favorite ? 1 : 0;
+        const fb = hostMeta[b.alias]?.favorite ? 1 : 0;
+        return fb - fa;
+      };
 
       if (sort === 'name-asc') {
-        list.sort((a, b) =>
-          a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })
+        list.sort(
+          (a, b) =>
+            byFav(a, b) ||
+            a.alias.localeCompare(b.alias, undefined, { sensitivity: 'base' })
         );
       } else if (sort === 'name-desc') {
-        list.sort((a, b) =>
-          b.alias.localeCompare(a.alias, undefined, { sensitivity: 'base' })
+        list.sort(
+          (a, b) =>
+            byFav(a, b) ||
+            b.alias.localeCompare(a.alias, undefined, { sensitivity: 'base' })
         );
       } else if (sort === 'recent') {
         list.sort((a, b) => {
+          const favDiff = byFav(a, b);
+          if (favDiff) return favDiff;
           const ra = recent[a.alias] || 0;
           const rb = recent[b.alias] || 0;
           if (rb !== ra) return rb - ra;
@@ -153,7 +228,7 @@ export function useSshHosts() {
       }
       return list;
     },
-    [hosts, sort, recent]
+    [hosts, sort, recent, hostMeta]
   );
 
   const displayPath = useMemo(() => {
@@ -178,5 +253,11 @@ export function useSshHosts() {
     deleteHost,
     markRecent,
     filterSort,
+    hostMeta,
+    getHostMeta,
+    saveHostMeta,
+    toggleFavorite,
+    groups,
+    reloadMeta: loadMeta,
   };
 }

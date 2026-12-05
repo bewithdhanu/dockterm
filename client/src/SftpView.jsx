@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import {
   LuArrowLeft,
+  LuArrowLeftRight,
   LuArrowRight,
   LuArrowUp,
   LuCheck,
   LuCopy,
+  LuExternalLink,
   LuEye,
   LuEyeOff,
   LuFile,
@@ -22,11 +24,13 @@ import {
   LuSearch,
   LuServer,
   LuShield,
+  LuTerminal,
   LuTrash2,
   LuUnplug,
   LuX,
 } from 'react-icons/lu';
 import { Modal } from './SshModals.jsx';
+import { SftpDiffModal } from './SftpDiffModal.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
 import {
@@ -40,6 +44,7 @@ import {
 } from './TailscaleIcon.jsx';
 
 export const SFTP_TRANSFER_EVENT = 'dockterm:sftp-transfer';
+export const SFTP_LOCAL_EDITS_EVENT = 'dockterm:sftp-local-edits';
 
 async function sftpApi(op, body = null, method = 'POST') {
   const res = await fetch(`/api/sftp/${op}`, {
@@ -387,6 +392,8 @@ function SftpPane({
   onPaneChange,
   onStartTransfer,
   onEditFile,
+  onOpenLocalEditor,
+  onOpenSshHere,
   refreshSignal = 0,
 }) {
   const tsStatus = useTailscaleStatus();
@@ -870,6 +877,20 @@ function SftpPane({
     const { entry, items } = info;
     if (actionId === 'transfer') triggerTransfer(items);
     if (actionId === 'open' && entry) void openEntry(entry);
+    if (actionId === 'edit-local' && entry && mode === 'remote' && session?.sessionId) {
+      void onOpenLocalEditor?.({
+        sessionId: session.sessionId,
+        alias: session.alias,
+        remotePath: entry.path,
+      });
+    }
+    if (actionId === 'ssh-here' && mode === 'remote' && session?.alias) {
+      const targetCwd = entry?.isDirectory ? entry.path : pathRef.current;
+      onOpenSshHere?.(session.alias, {
+        remoteCwd: targetCwd,
+        useTailscale: Boolean(session.useTailscale),
+      });
+    }
     if (actionId === 'rename' && entry) {
       setNameDialog({ kind: 'rename', target: entry, value: entry.name });
     }
@@ -951,6 +972,22 @@ function SftpPane({
           )}
           {mode === 'remote' && (
             <>
+              {onOpenSshHere && session?.alias && (
+                <button
+                  type="button"
+                  className="sftp-chip-btn"
+                  title={`Open SSH terminal at ${currentPath}`}
+                  onClick={() =>
+                    onOpenSshHere(session.alias, {
+                      remoteCwd: currentPath,
+                      useTailscale: Boolean(session.useTailscale),
+                    })
+                  }
+                >
+                  <LuTerminal size={12} />
+                  SSH Here
+                </button>
+              )}
               <button
                 type="button"
                 className="sftp-chip-btn"
@@ -1250,6 +1287,26 @@ function SftpPane({
                     <LuFileCode size={13} />
                   </button>
                 )}
+                {mode === 'remote' &&
+                  session?.sessionId &&
+                  onOpenLocalEditor &&
+                  selectedItems.length === 1 &&
+                  !selectedItems[0].isDirectory && (
+                    <button
+                      type="button"
+                      className="sftp-icon-btn"
+                      title="Edit in Local Editor (VS Code / Cursor / Zed) with auto-upload on save"
+                      onClick={() =>
+                        void onOpenLocalEditor({
+                          sessionId: session.sessionId,
+                          alias: session.alias,
+                          remotePath: selectedItems[0].path,
+                        })
+                      }
+                    >
+                      <LuExternalLink size={13} />
+                    </button>
+                  )}
                 {selectedItems.length === 1 && (
                   <button
                     type="button"
@@ -1429,8 +1486,24 @@ function SftpPane({
               ? [
                   {
                     id: 'open',
-                    label: ctxMenu.entry.isDirectory ? 'Open folder' : 'Edit file',
+                    label: ctxMenu.entry.isDirectory ? 'Open folder' : 'Edit in Monaco',
                   },
+                  ...(mode === 'remote' && !ctxMenu.entry.isDirectory && onOpenLocalEditor
+                    ? [
+                        {
+                          id: 'edit-local',
+                          label: 'Edit in Local Editor (Auto-sync)',
+                        },
+                      ]
+                    : []),
+                  ...(mode === 'remote' && ctxMenu.entry.isDirectory && onOpenSshHere
+                    ? [
+                        {
+                          id: 'ssh-here',
+                          label: 'Open SSH Terminal Here',
+                        },
+                      ]
+                    : []),
                   ...(canTransferToOther
                     ? [
                         {
@@ -1673,6 +1746,7 @@ export function SftpView({
   hostsApi,
   launchTarget = null,
   onMetaChange,
+  onOpenSshHere,
 }) {
   const [paneState, setPaneState] = useState({
     left: { mode: 'local', sessionId: null, path: '~', label: 'Local' },
@@ -1690,9 +1764,48 @@ export function SftpView({
   const [transfers, setTransfers] = useState([]);
   const [transfersOpen, setTransfersOpen] = useState(true);
   const [editorState, setEditorState] = useState(null);
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [localEdits, setLocalEdits] = useState([]);
   const completedSeenRef = useRef(new Set());
   const onMetaChangeRef = useRef(onMetaChange);
   onMetaChangeRef.current = onMetaChange;
+
+  useEffect(() => {
+    void sftpApi('local-edits', null, 'GET')
+      .then((data) => {
+        if (Array.isArray(data.watches)) setLocalEdits(data.watches);
+      })
+      .catch(() => {});
+    const onWatchUpdate = (e) => {
+      if (Array.isArray(e?.detail?.watches)) {
+        setLocalEdits(e.detail.watches);
+      }
+    };
+    window.addEventListener(SFTP_LOCAL_EDITS_EVENT, onWatchUpdate);
+    return () => window.removeEventListener(SFTP_LOCAL_EDITS_EVENT, onWatchUpdate);
+  }, []);
+
+  const handleOpenLocalEditor = useCallback(async ({ sessionId, alias, remotePath }) => {
+    try {
+      const data = await sftpApi('open-local-editor', {
+        sessionId,
+        alias,
+        remotePath,
+      });
+      if (Array.isArray(data.watches)) setLocalEdits(data.watches);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  const handleStopLocalEdit = useCallback(async (id) => {
+    try {
+      const data = await sftpApi(`local-edits/${encodeURIComponent(id)}/stop`, {});
+      if (Array.isArray(data.watches)) setLocalEdits(data.watches);
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const handlePaneChange = useCallback((side, state) => {
     setPaneState((prev) => ({ ...prev, [side]: state }));
@@ -1777,6 +1890,10 @@ export function SftpView({
   const activeCount = transfers.filter(
     (t) => t.status === 'running' || t.status === 'queued'
   ).length;
+  const canDiff =
+    paneState.left.mode !== 'disconnected' &&
+    paneState.right.mode !== 'disconnected' &&
+    !(paneState.left.mode === 'local' && paneState.right.mode === 'local');
 
   return (
     <div className="sftp-view">
@@ -1789,6 +1906,8 @@ export function SftpView({
           onPaneChange={handlePaneChange}
           onStartTransfer={handleStartTransfer}
           onEditFile={setEditorState}
+          onOpenLocalEditor={handleOpenLocalEditor}
+          onOpenSshHere={onOpenSshHere}
           refreshSignal={refreshSignals.left}
         />
         <SftpPane
@@ -1800,9 +1919,41 @@ export function SftpView({
           onPaneChange={handlePaneChange}
           onStartTransfer={handleStartTransfer}
           onEditFile={setEditorState}
+          onOpenLocalEditor={handleOpenLocalEditor}
+          onOpenSshHere={onOpenSshHere}
           refreshSignal={refreshSignals.right}
         />
       </div>
+
+      {localEdits.length > 0 && (
+        <div className="sftp-local-edits-bar">
+          <span className="sftp-local-edits-title">Auto-Sync Local Edits:</span>
+          {localEdits.map((w) => (
+            <span key={w.id} className={`sftp-local-edit-pill status-${w.status}`}>
+              <LuExternalLink size={11} />
+              <strong>{w.fileName}</strong>
+              <span>
+                ({w.editor} ·{' '}
+                {w.status === 'uploading'
+                  ? 'Uploading…'
+                  : w.status === 'error'
+                    ? w.error || 'Error'
+                    : w.syncCount > 0
+                      ? `Synced ×${w.syncCount}`
+                      : 'Watching'}
+                )
+              </span>
+              <button
+                type="button"
+                title="Stop watching & clean up temp file"
+                onClick={() => void handleStopLocalEdit(w.id)}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Transfer queue drawer */}
       <div className={`sftp-transfers ${transfersOpen ? 'open' : 'collapsed'}`}>
@@ -1825,6 +1976,16 @@ export function SftpView({
             className="sftp-transfers-actions"
             onClick={(e) => e.stopPropagation()}
           >
+            {canDiff && (
+              <button
+                type="button"
+                className="sftp-chip-btn primary"
+                onClick={() => setDiffOpen(true)}
+                title="Compare left and right folders and sync only differences"
+              >
+                <LuArrowLeftRight size={12} /> Diff &amp; Sync
+              </button>
+            )}
             {transfers.some(
               (t) => t.status !== 'running' && t.status !== 'queued'
             ) && (
@@ -1921,6 +2082,15 @@ export function SftpView({
           editorState={editorState}
           onClose={() => setEditorState(null)}
           onSaved={editorState.onSaved}
+        />
+      )}
+
+      {diffOpen && canDiff && (
+        <SftpDiffModal
+          leftPane={paneState.left}
+          rightPane={paneState.right}
+          onSyncTransfer={handleStartTransfer}
+          onClose={() => setDiffOpen(false)}
         />
       )}
     </div>

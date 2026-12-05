@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { LuChevronDown } from 'react-icons/lu';
+import { LuChevronDown, LuStar } from 'react-icons/lu';
 import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
@@ -34,6 +34,8 @@ export function SessionHostsRail({
     filterSort,
     deleteHost,
     markRecent,
+    hostMeta: hostMetaMap = {},
+    toggleFavorite,
   } = hostsApi;
 
   const [query, setQuery] = useState('');
@@ -96,6 +98,10 @@ export function SessionHostsRail({
     }
     if (actionId === 'sftp-ts') {
       onOpenSftp?.(host, { useTailscale: true });
+      return;
+    }
+    if (actionId === 'toggle-fav') {
+      void toggleFavorite?.(host.alias);
       return;
     }
     if (actionId === 'edit') {
@@ -163,14 +169,15 @@ export function SessionHostsRail({
             list.map((host) => {
               const status = hostStatus(host.sshAlias || host.alias);
               const os = hostOsByAlias?.[host.sshAlias || host.alias];
+              const metaObj = hostMetaMap[host.alias] || {};
               const meta = hostMeta(host);
               const menuOpen = ctxMenu?.host?.alias === host.alias;
               return (
                 <div
                   key={host.alias}
                   className={`session-host-row ${status ? `status-${status}` : ''} ${
-                    menuOpen ? 'menu-open' : ''
-                  }`}
+                    metaObj.env ? `host-env-${metaObj.env}` : ''
+                  } ${menuOpen ? 'menu-open' : ''}`}
                   role="button"
                   tabIndex={0}
                   onClick={() => connect(host)}
@@ -190,8 +197,16 @@ export function SessionHostsRail({
                       title={os?.pretty || os?.label || 'SSH'}
                     />
                     <div className="session-host-text">
-                      <div className="session-host-name" title={host.alias}>
-                        {host.alias}
+                      <div className="session-host-name-row">
+                        <span className="session-host-name" title={host.alias}>
+                          {host.alias}
+                        </span>
+                        {metaObj.favorite ? (
+                          <LuStar size={10} className="host-fav-star" title="Favorite" />
+                        ) : null}
+                        {metaObj.env ? (
+                          <span className={`env-dot env-${metaObj.env}`} title={metaObj.env.toUpperCase()} />
+                        ) : null}
                       </div>
                       <div className="session-host-meta" title={meta}>
                         {meta}
@@ -245,6 +260,13 @@ export function SessionHostsRail({
           items={[
             { id: 'sftp', label: 'SFTP' },
             { id: 'sftp-ts', label: 'SFTP (Tailscale)' },
+            { separator: true },
+            {
+              id: 'toggle-fav',
+              label: hostMetaMap[ctxMenu.host?.alias]?.favorite
+                ? 'Unpin from Favorites'
+                : 'Pin to Favorites',
+            },
             { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },

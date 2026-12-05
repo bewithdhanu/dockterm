@@ -61,6 +61,45 @@ import {
   closeAllSftpSessions,
 } from './sftpManager.js';
 import {
+  readAllHostMeta,
+  setHostMeta,
+  renameHostMeta,
+  deleteHostMeta,
+} from './hostMeta.js';
+import {
+  listTunnels,
+  createTunnel,
+  updateTunnel,
+  deleteTunnel,
+  startTunnel,
+  stopTunnel,
+  stopAllTunnels,
+  onTunnelStatusChange,
+} from './tunnelManager.js';
+import {
+  listSshKeys,
+  generateSshKey,
+  fixSshKeyPermissions,
+  copySshKeyToHost,
+} from './sshKeys.js';
+import {
+  listRemoteDocker,
+  dockerContainerAction,
+  dockerContainerLogs,
+  listRemoteSystemd,
+  systemdServiceAction,
+  systemdServiceLogs,
+} from './remoteOps.js';
+import { runMultiHostCommand } from './multiExec.js';
+import { diffSftpDirectories } from './sftpDiff.js';
+import {
+  openRemoteInLocalEditor,
+  listLocalEdits,
+  stopLocalEdit,
+  stopAllLocalEdits,
+  onLocalEditChange,
+} from './sftpLocalEdit.js';
+import {
   fmList,
   fmMkdir,
   fmCreateFile,
@@ -283,6 +322,9 @@ app.put('/api/ssh-hosts/:alias', (req, res) => {
   try {
     const originalAlias = decodeURIComponent(req.params.alias);
     const host = upsertHost(req.body || {}, { originalAlias });
+    if (host?.alias && host.alias !== originalAlias) {
+      renameHostMeta(originalAlias, host.alias);
+    }
     res.json({ ok: true, host, hosts: listSshHosts() });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -313,10 +355,160 @@ app.delete('/api/ssh-hosts/:alias', (req, res) => {
   try {
     const alias = decodeURIComponent(req.params.alias);
     const result = deleteHost(alias);
+    deleteHostMeta(alias);
     res.json({ ok: true, ...result, hosts: listSshHosts() });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     res.status(400).json({ error: message });
+  }
+});
+
+// Host organization metadata (favorites, groups, tags, env badges)
+app.get('/api/host-meta', (_req, res) => {
+  res.json({ ok: true, meta: readAllHostMeta() });
+});
+app.put('/api/host-meta/:alias', (req, res) => {
+  try {
+    const alias = decodeURIComponent(req.params.alias);
+    const result = setHostMeta(alias, req.body || {});
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+
+// Visual SSH port forwarding / tunnel manager
+app.get('/api/tunnels', (_req, res) => {
+  res.json({ ok: true, tunnels: listTunnels() });
+});
+app.post('/api/tunnels', (req, res) => {
+  try {
+    res.json({ ok: true, ...createTunnel(req.body || {}) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.put('/api/tunnels/:id', (req, res) => {
+  try {
+    res.json({ ok: true, ...updateTunnel(decodeURIComponent(req.params.id), req.body || {}) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.delete('/api/tunnels/:id', (req, res) => {
+  try {
+    res.json({ ok: true, ...deleteTunnel(decodeURIComponent(req.params.id)) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/tunnels/:id/start', (req, res) => {
+  try {
+    res.json({ ok: true, ...startTunnel(decodeURIComponent(req.params.id)) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/tunnels/:id/stop', (req, res) => {
+  res.json(stopTunnel(decodeURIComponent(req.params.id)));
+});
+
+// Built-in SSH Key Manager
+app.get('/api/ssh-keys', async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await listSshKeys()) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ssh-keys/generate', async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await generateSshKey(req.body || {})) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ssh-keys/:name/fix-perms', async (req, res) => {
+  try {
+    res.json({ ok: true, ...(await fixSshKeyPermissions(decodeURIComponent(req.params.name))) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ssh-keys/copy-id', async (req, res) => {
+  try {
+    res.json(await copySshKeyToHost(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+// Remote Ops: Docker & Systemd Inspector + Multi-Host Command Runner
+app.post('/api/ops/docker/list', async (req, res) => {
+  try {
+    const result = await listRemoteDocker(req.body?.alias, { useTailscale: Boolean(req.body?.useTailscale) });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/docker/action', async (req, res) => {
+  try {
+    const result = await dockerContainerAction(req.body?.alias, req.body?.container, req.body?.action, {
+      useTailscale: Boolean(req.body?.useTailscale),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/docker/logs', async (req, res) => {
+  try {
+    const result = await dockerContainerLogs(req.body?.alias, req.body?.container, {
+      lines: req.body?.lines,
+      useTailscale: Boolean(req.body?.useTailscale),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/systemd/list', async (req, res) => {
+  try {
+    const result = await listRemoteSystemd(req.body?.alias, { useTailscale: Boolean(req.body?.useTailscale) });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/systemd/action', async (req, res) => {
+  try {
+    const result = await systemdServiceAction(req.body?.alias, req.body?.unit, req.body?.action, {
+      useTailscale: Boolean(req.body?.useTailscale),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/systemd/logs', async (req, res) => {
+  try {
+    const result = await systemdServiceLogs(req.body?.alias, req.body?.unit, {
+      lines: req.body?.lines,
+      useTailscale: Boolean(req.body?.useTailscale),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ops/multi-exec', async (req, res) => {
+  try {
+    const result = await runMultiHostCommand(req.body || {});
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 });
 
@@ -543,9 +735,17 @@ app.post('/api/sftp/transfers/:id/cancel', (req, res) => {
 app.post('/api/sftp/transfers/clear', (_req, res) => {
   res.json(sftpClearCompletedTransfers());
 });
+app.post('/api/sftp/diff', sftpHandler(diffSftpDirectories));
+app.post('/api/sftp/open-local-editor', sftpHandler(openRemoteInLocalEditor));
+app.get('/api/sftp/local-edits', (_req, res) => {
+  res.json({ ok: true, watches: listLocalEdits() });
+});
+app.post('/api/sftp/local-edits/:id/stop', (req, res) => {
+  res.json(stopLocalEdit(decodeURIComponent(req.params.id)));
+});
 
-onSftpTransferEvent((transfer) => {
-  const payload = JSON.stringify({ type: 'sftp-transfer', transfer });
+function broadcastWs(payloadObj) {
+  const payload = JSON.stringify(payloadObj);
   for (const client of wss.clients) {
     if (client.readyState === client.OPEN) {
       try {
@@ -555,6 +755,16 @@ onSftpTransferEvent((transfer) => {
       }
     }
   }
+}
+
+onSftpTransferEvent((transfer) => {
+  broadcastWs({ type: 'sftp-transfer', transfer });
+});
+onTunnelStatusChange((tunnels) => {
+  broadcastWs({ type: 'tunnels-update', tunnels });
+});
+onLocalEditChange((watches) => {
+  broadcastWs({ type: 'sftp-local-edits', watches });
 });
 
 const shellCandidates =
@@ -826,6 +1036,10 @@ function createSshPty(
     'ConnectTimeout=30',
     '-o',
     'ConnectionAttempts=1',
+    '-o',
+    'ServerAliveInterval=30',
+    '-o',
+    'ServerAliveCountMax=3',
     ...controlMaster.args,
     ...tailscaleArgs,
     ...(passwordAuth ? sshPasswordArgs() : sshIdentityArgs(identityPath)),
@@ -1351,6 +1565,8 @@ function wireShutdownHooks() {
   shutdownHooksWired = true;
   const cleanup = () => {
     closeAllSftpSessions();
+    stopAllLocalEdits();
+    stopAllTunnels();
     stopTailscaleSync();
   };
   process.on('exit', cleanup);

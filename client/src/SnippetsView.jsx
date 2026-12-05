@@ -42,6 +42,7 @@ export function SnippetDetailPanel({
   onSaved,
   onDuplicate,
   onDelete,
+  onRunMulti,
 }) {
   const [name, setName] = useState(initial?.name || '');
   const [command, setCommand] = useState(initial?.command || '');
@@ -182,9 +183,19 @@ export function SnippetDetailPanel({
                 />
               </label>
               <p className="modal-hint">
-                Multi-line commands paste and run on the active terminal.
+                Supports parameters like <code>{'{{service}}'}</code> or{' '}
+                <code>{'{{lines:100}}'}</code> — prompted before running.
               </p>
               <div className="side-form-actions">
+                {onRunMulti && command.trim() ? (
+                  <button
+                    type="button"
+                    className="btn ghost side-form-save"
+                    onClick={() => onRunMulti({ name, command })}
+                  >
+                    Run on Hosts…
+                  </button>
+                ) : null}
                 <button
                   type="submit"
                   className="btn primary side-form-save"

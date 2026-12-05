@@ -23,7 +23,17 @@ import {
   notifySnippetsChanged,
 } from './SnippetsView.jsx';
 import { CommandHistoryView, HistoryDetailPanel } from './CommandHistoryView.jsx';
-import { SFTP_TRANSFER_EVENT, SftpView } from './SftpView.jsx';
+import {
+  SFTP_LOCAL_EDITS_EVENT,
+  SFTP_TRANSFER_EVENT,
+  SftpView,
+} from './SftpView.jsx';
+import { TunnelsView, TUNNELS_UPDATE_EVENT } from './TunnelsView.jsx';
+import { KeysView } from './KeysView.jsx';
+import { CommandPalette } from './CommandPalette.jsx';
+import { MultiRunModal } from './MultiRunModal.jsx';
+import { SnippetVarsModal } from './SnippetVarsModal.jsx';
+import { hasSnippetVars } from './snippetVars.js';
 import { HostDetailPanel } from './SshModals.jsx';
 import { SessionHostsRail } from './SessionHostsRail.jsx';
 import { RightDrawer } from './RightDrawer.jsx';
@@ -45,7 +55,13 @@ const SESSION_SNIPPETS_KEY = 'dockterm.session-snippets-open';
 
 function readNavSection() {
   const v = localStorage.getItem(NAV_KEY);
-  if (v === 'hosts' || v === 'snippets' || v === 'history') {
+  if (
+    v === 'hosts' ||
+    v === 'snippets' ||
+    v === 'history' ||
+    v === 'tunnels' ||
+    v === 'keys'
+  ) {
     return v;
   }
   return 'hosts';
@@ -115,10 +131,47 @@ export default function App() {
   );
   const [dragTabId, setDragTabId] = useState(null);
   const [dropTarget, setDropTarget] = useState(null); // { id, zone: 'right'|'bottom' }
+  const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
+  const [tunnels, setTunnels] = useState([]);
+  const [allSnippets, setAllSnippets] = useState([]);
+  const [snippetVarsPrompt, setSnippetVarsPrompt] = useState(null); // { snippet, targetTabId }
+  const [multiRunState, setMultiRunState] = useState(null); // { aliases, command }
+  const [broadcastTabs, setBroadcastTabs] = useState(() => ({}));
   const hostsApi = useSshHosts();
   const hostOs = useHostOs();
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
+
+  // Keep tunnels & snippets loaded for Command Palette & NavRail badge
+  useEffect(() => {
+    const loadTunnels = () => {
+      fetch('/api/tunnels')
+        .then((r) => r.json())
+        .then((d) => {
+          if (Array.isArray(d?.tunnels)) setTunnels(d.tunnels);
+        })
+        .catch(() => {});
+    };
+    const loadSnippets = () => {
+      fetch('/api/snippets')
+        .then((r) => r.json())
+        .then((d) => {
+          if (Array.isArray(d?.snippets)) setAllSnippets(d.snippets);
+        })
+        .catch(() => {});
+    };
+    loadTunnels();
+    loadSnippets();
+    window.addEventListener('snippets-changed', loadSnippets);
+    const onTunnelsEvent = (e) => {
+      if (Array.isArray(e?.detail?.tunnels)) setTunnels(e.detail.tunnels);
+    };
+    window.addEventListener(TUNNELS_UPDATE_EVENT, onTunnelsEvent);
+    return () => {
+      window.removeEventListener('snippets-changed', loadSnippets);
+      window.removeEventListener(TUNNELS_UPDATE_EVENT, onTunnelsEvent);
+    };
+  }, []);
 
   const focusedConnectionKey = useMemo(() => {
     const tab = tabs.find((t) => t.id === activeId);
@@ -541,6 +594,23 @@ export default function App() {
             return;
           }
 
+          if (pending?.replacePane?.tabId && pending?.replacePane?.oldPaneId) {
+            const { tabId: targetTabId, oldPaneId, scrollback } = pending.replacePane;
+            const nextPane = { ...pane, scrollback: scrollback || '' };
+            setTabs((prev) =>
+              prev.map((t) => {
+                if (t.id !== targetTabId || t.kind !== 'terminal') return t;
+                return {
+                  ...t,
+                  panes: t.panes.map((p) => (p.id === oldPaneId ? nextPane : p)),
+                  focusedPaneId:
+                    t.focusedPaneId === oldPaneId ? msg.id : t.focusedPaneId,
+                };
+              })
+            );
+            return;
+          }
+
           if (pending?.split?.groupId) {
             const { groupId: gid, direction } = pending.split;
             setTabs((prev) =>
@@ -664,9 +734,9 @@ export default function App() {
           const isSsh = Boolean(pane?.ssh || pane?.kind === 'ssh');
           const wasConnecting = isSsh && pane?.sshStatus === 'connecting';
 
-          // SSH session that had already connected (user typed `exit`, hangup, etc.)
-          // — close the pane/tab. Keep the error toast only for failed connects.
-          if (isSsh && !wasConnecting) {
+          // Clean user `exit` (code 0) closes the pane/tab; unexpected drop (non-zero,
+          // e.g. laptop sleep / Wi-Fi blip) keeps scrollback open with Reconnect banner.
+          if (isSsh && !wasConnecting && msg.exitCode === 0) {
             if (owner) closePaneRef.current?.(owner.id, msg.id);
             return;
           }
@@ -682,7 +752,11 @@ export default function App() {
                     ? {
                         ...p,
                         alive: false,
-                        sshStatus: isSsh ? 'error' : null,
+                        sshStatus: isSsh
+                          ? wasConnecting
+                            ? 'error'
+                            : 'disconnected'
+                          : null,
                       }
                     : p
                 ),
@@ -707,6 +781,32 @@ export default function App() {
             window.dispatchEvent(
               new CustomEvent(SFTP_TRANSFER_EVENT, {
                 detail: { transfer: msg.transfer },
+              })
+            );
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+
+        if (msg.type === 'tunnels-update' && Array.isArray(msg.tunnels)) {
+          try {
+            window.dispatchEvent(
+              new CustomEvent(TUNNELS_UPDATE_EVENT, {
+                detail: { tunnels: msg.tunnels },
+              })
+            );
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
+
+        if (msg.type === 'sftp-local-edits' && Array.isArray(msg.watches)) {
+          try {
+            window.dispatchEvent(
+              new CustomEvent(SFTP_LOCAL_EDITS_EVENT, {
+                detail: { watches: msg.watches },
               })
             );
           } catch {
@@ -748,7 +848,7 @@ export default function App() {
           title: opts.title,
           ssh: opts.ssh || undefined,
           cwd: opts.cwd || undefined,
-          remoteCwd: opts.ssh ? opts.cwd || undefined : undefined,
+          remoteCwd: opts.ssh ? opts.remoteCwd || opts.cwd || undefined : undefined,
           useTailscale,
         }
       );
@@ -1376,7 +1476,10 @@ export default function App() {
       const meta = e.metaKey || e.ctrlKey;
       if (!meta) return;
 
-      if (e.key === 't' && !e.shiftKey) {
+      if (e.key.toLowerCase() === 'k' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setCmdPaletteOpen((v) => !v);
+      } else if (e.key === 't' && !e.shiftKey) {
         e.preventDefault();
         addTab();
       } else if (e.key === 'w') {
@@ -1478,6 +1581,42 @@ export default function App() {
     [addTab, hostsApi]
   );
 
+  const sendCommandToActiveTab = useCallback(
+    (rawCmd, explicitTabId = null) => {
+      const targetTabId = explicitTabId || activeIdRef.current;
+      const tab = tabsRef.current.find((t) => t.id === targetTabId);
+      if (!tab || tab.kind !== 'terminal') {
+        alert('Open a terminal tab first');
+        return;
+      }
+      let data = String(rawCmd || '').replace(/\r\n/g, '\n');
+      if (!data.trim()) return;
+      if (!data.endsWith('\n')) data += '\n';
+
+      if (broadcastTabs[tab.id] && tab.panes?.length > 1) {
+        const alivePanes = tab.panes.filter((p) => p.alive !== false);
+        if (!alivePanes.length) {
+          alert('No active terminal pane');
+          return;
+        }
+        for (const p of alivePanes) {
+          send({ type: 'input', id: p.id, data });
+        }
+        return;
+      }
+
+      const pane =
+        tab.panes?.find((p) => p.id === tab.focusedPaneId) || tab.panes?.[0];
+      if (!pane?.id || pane.alive === false) {
+        alert('No active terminal pane');
+        return;
+      }
+      // Snippet runs are not recorded in Command History.
+      send({ type: 'input', id: pane.id, data });
+    },
+    [send, broadcastTabs]
+  );
+
   const runSnippet = useCallback(
     (snippet) => {
       const tab = tabsRef.current.find((t) => t.id === activeIdRef.current);
@@ -1485,19 +1624,68 @@ export default function App() {
         alert('Open a terminal tab first');
         return;
       }
-      const pane =
-        tab.panes?.find((p) => p.id === tab.focusedPaneId) || tab.panes?.[0];
-      if (!pane?.id || pane.alive === false) {
-        alert('No active terminal pane');
+      if (hasSnippetVars(snippet?.command)) {
+        setSnippetVarsPrompt({ snippet, targetTabId: tab.id });
         return;
       }
-      let data = String(snippet.command || '').replace(/\r\n/g, '\n');
-      if (!data.trim()) return;
-      if (!data.endsWith('\n')) data += '\n';
-      // Snippet runs are not recorded in Command History.
-      send({ type: 'input', id: pane.id, data });
+      sendCommandToActiveTab(snippet?.command || '', tab.id);
     },
-    [send]
+    [sendCommandToActiveTab]
+  );
+
+  const reconnectPane = useCallback(
+    async (tabId, paneId) => {
+      const tab = tabsRef.current.find((t) => t.id === tabId && t.kind === 'terminal');
+      const pane = tab?.panes?.find((p) => p.id === paneId);
+      if (!pane || !pane.ssh) return;
+      const useTailscale = Boolean(pane.useTailscale);
+      if (useTailscale) {
+        const ready = await ensureTailscaleConnected();
+        if (!ready) return;
+      }
+      let scrollback = '';
+      try {
+        scrollback = serializersRef.current.get(paneId)?.() || '';
+      } catch {
+        scrollback = '';
+      }
+      requestCreate(
+        {
+          ssh: pane.ssh,
+          cwd: pane.cwd || null,
+          useTailscale,
+          replacePane: { tabId, oldPaneId: paneId, scrollback },
+        },
+        {
+          type: 'create',
+          cols: 120,
+          rows: 32,
+          ssh: pane.ssh,
+          remoteCwd: pane.cwd || null,
+          useTailscale,
+        }
+      );
+    },
+    [requestCreate]
+  );
+
+  const toggleBroadcastTab = useCallback((tabId) => {
+    setBroadcastTabs((prev) => ({ ...prev, [tabId]: !prev[tabId] }));
+  }, []);
+
+  const openSshFromSftp = useCallback(
+    (alias, { remoteCwd = null, useTailscale = false } = {}) => {
+      const target = String(alias || '').trim();
+      if (!target) return;
+      hostsApi.markRecent?.(target);
+      void addTab({
+        title: target,
+        ssh: target,
+        remoteCwd,
+        useTailscale: Boolean(useTailscale),
+      });
+    },
+    [addTab, hostsApi]
   );
 
   const selectNav = useCallback(
@@ -1512,7 +1700,13 @@ export default function App() {
         return;
       }
       setNavSection(id);
-      if (id === 'hosts' || id === 'snippets' || id === 'history') {
+      if (
+        id === 'hosts' ||
+        id === 'snippets' ||
+        id === 'history' ||
+        id === 'tunnels' ||
+        id === 'keys'
+      ) {
         localStorage.setItem(NAV_KEY, id);
         setMainView('hosts');
       }
@@ -1739,7 +1933,18 @@ export default function App() {
                       (tab.kind === 'sftp' && tab.sftp?.useTailscale)
                         ? 'is-tailscale'
                         : ''
-                    }`}
+                    } ${(() => {
+                      const hostKey =
+                        tab.kind === 'terminal'
+                          ? tab.panes?.find((p) => p.ssh)?.ssh
+                          : tab.kind === 'sftp'
+                            ? tab.sftp?.displayAlias || tab.sftp?.alias
+                            : null;
+                      const env = hostKey
+                        ? hostsApi.hostMeta?.[hostKey]?.env || ''
+                        : '';
+                      return env ? `tab-env-${env}` : '';
+                    })()}`}
                     onClick={() => openSessionTab(tab.id)}
                     onContextMenu={(e) => openCtxMenu(e, tab.id)}
                     onDoubleClick={() => {
@@ -1827,9 +2032,17 @@ export default function App() {
         {mainView === 'hosts' ? (
           <NavRail
             active={
-              navSection === 'snippets' || navSection === 'history'
+              navSection === 'snippets' ||
+              navSection === 'history' ||
+              navSection === 'tunnels' ||
+              navSection === 'keys'
                 ? navSection
                 : 'hosts'
+            }
+            activeTunnelCount={
+              tunnels.filter(
+                (t) => t.status === 'active' || t.status === 'starting'
+              ).length
             }
             onSelect={selectNav}
           />
@@ -1890,6 +2103,14 @@ export default function App() {
                 }}
                 onOpenConfig={openConfigAndShow}
               />
+            ) : navSection === 'tunnels' ? (
+              <TunnelsView
+                hosts={hostsApi.hosts}
+                tunnels={tunnels}
+                setTunnels={setTunnels}
+              />
+            ) : navSection === 'keys' ? (
+              <KeysView hosts={hostsApi.hosts} />
             ) : navSection === 'history' ? (
               <CommandHistoryView
                 selectedId={historyDetail?.id ?? null}
@@ -1929,6 +2150,10 @@ export default function App() {
                   setSnippetDetail(null);
                   setHostDetail({ mode: 'duplicate', host, sourceAlias });
                 }}
+                onOpenMultiRun={(aliases) =>
+                  setMultiRunState({ aliases, command: '' })
+                }
+                onOpenCommandPalette={() => setCmdPaletteOpen(true)}
               />
             )}
           </div>
@@ -1972,6 +2197,7 @@ export default function App() {
                       hostsApi={hostsApi}
                       launchTarget={tab.sftp?.alias ? tab.sftp : null}
                       onMetaChange={(meta) => updateSftpTabMeta(tab.id, meta)}
+                      onOpenSshHere={openSshFromSftp}
                     />
                   ) : tab._restoreExpected &&
                     (!tab.panes?.length ||
@@ -1986,6 +2212,10 @@ export default function App() {
                       focusedPaneId={tab.focusedPaneId}
                       onFocusPane={(paneId) => focusPane(tab.id, paneId)}
                       onClosePane={(paneId) => closePane(tab.id, paneId)}
+                      onReconnectPane={reconnectPane}
+                      hostMeta={hostsApi.hostMeta}
+                      broadcast={Boolean(broadcastTabs[tab.id])}
+                      onToggleBroadcast={toggleBroadcastTab}
                       send={send}
                       connected={connected}
                       registerHandlers={registerHandlers}
@@ -2022,6 +2252,15 @@ export default function App() {
             }
             mode={hostDetail.mode === 'edit' ? 'edit' : hostDetail.mode === 'duplicate' ? 'duplicate' : 'add'}
             initial={hostDetail.mode === 'add' ? null : hostDetail.host}
+            initialMeta={
+              hostDetail.mode === 'edit'
+                ? hostsApi.getHostMeta?.(hostDetail.host?.alias)
+                : hostDetail.mode === 'duplicate'
+                  ? hostsApi.getHostMeta?.(hostDetail.sourceAlias || hostDetail.host?.alias)
+                  : null
+            }
+            availableGroups={hostsApi.groups || []}
+            onSaveMeta={hostsApi.saveHostMeta}
             titleOverride={
               hostDetail.mode === 'duplicate'
                 ? `Duplicate ${hostDetail.sourceAlias || hostDetail.host?.alias || ''}`
@@ -2070,6 +2309,12 @@ export default function App() {
                 snippetDetail.mode === 'add' ? null : snippetDetail.snippet
               }
               onClose={() => setSnippetDetail(null)}
+              onRunMulti={(snippet) =>
+                setMultiRunState({
+                  aliases: [],
+                  command: snippet?.command || '',
+                })
+              }
               onSaved={(_list, saved) => {
                 notifySnippetsChanged();
                 if (saved) {
@@ -2161,6 +2406,89 @@ export default function App() {
           items={ctxItems}
           onAction={onCtxAction}
           onClose={() => setCtxMenu(null)}
+        />
+      )}
+
+      <CommandPalette
+        open={cmdPaletteOpen}
+        onClose={() => setCmdPaletteOpen(false)}
+        hosts={hostsApi.hosts}
+        hostMeta={hostsApi.hostMeta}
+        snippets={allSnippets}
+        tabs={tabs}
+        tunnels={tunnels}
+        tsStatus={tsStatus}
+        onConnectHost={connectSsh}
+        onOpenSftpHost={openSftpForHost}
+        onRunSnippet={(snippet) => {
+          setMainView('session');
+          requestAnimationFrame(() => runSnippet(snippet));
+        }}
+        onSelectTab={openSessionTab}
+        onToggleTunnel={async (t) => {
+          const running = t.status === 'active' || t.status === 'starting';
+          try {
+            const res = await fetch(
+              `/api/tunnels/${encodeURIComponent(t.id)}/${running ? 'stop' : 'start'}`,
+              { method: 'POST' }
+            );
+            const data = await res.json();
+            if (Array.isArray(data?.tunnels)) setTunnels(data.tunnels);
+          } catch {
+            /* ignore */
+          }
+        }}
+        onSelectExitNode={async (exitIp) => {
+          try {
+            await fetch('/api/tailscale/exit-node', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ exitNode: exitIp }),
+            });
+          } catch {
+            /* ignore */
+          }
+        }}
+        onAction={(actionId) => {
+          if (actionId === 'new-host') {
+            setMainView('hosts');
+            setNavSection('hosts');
+            setHostDetail({ mode: 'add' });
+          } else if (actionId === 'new-terminal') {
+            void addTab({ useTailscale: false });
+          } else if (actionId === 'new-terminal-ts') {
+            void addTab({ useTailscale: true });
+          } else if (actionId === 'open-sftp') {
+            openSftpTab();
+          } else if (actionId === 'nav-tunnels') {
+            selectNav('tunnels');
+          } else if (actionId === 'nav-keys') {
+            selectNav('keys');
+          } else if (actionId === 'nav-hosts') {
+            selectNav('hosts');
+          } else if (actionId === 'open-config') {
+            openConfigAndShow();
+          }
+        }}
+      />
+
+      {snippetVarsPrompt && (
+        <SnippetVarsModal
+          snippet={snippetVarsPrompt.snippet}
+          onRun={(rendered) =>
+            sendCommandToActiveTab(rendered, snippetVarsPrompt.targetTabId)
+          }
+          onClose={() => setSnippetVarsPrompt(null)}
+        />
+      )}
+
+      {multiRunState && (
+        <MultiRunModal
+          hosts={hostsApi.hosts}
+          initialSelectedAliases={multiRunState.aliases}
+          snippets={allSnippets}
+          initialCommand={multiRunState.command}
+          onClose={() => setMultiRunState(null)}
         />
       )}
     </div>

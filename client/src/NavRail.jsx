@@ -1,7 +1,9 @@
 import {
+  LuArrowRightLeft,
   LuCode,
   LuFolderSync,
   LuHistory,
+  LuKeyRound,
   LuServer,
   LuSettings,
 } from 'react-icons/lu';
@@ -16,6 +18,16 @@ const ITEMS = [
     id: 'sftp',
     label: 'SFTP',
     icon: <LuFolderSync size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'tunnels',
+    label: 'Tunnels',
+    icon: <LuArrowRightLeft size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'keys',
+    label: 'Keys',
+    icon: <LuKeyRound size={18} aria-hidden="true" />,
   },
   {
     id: 'snippets',
@@ -34,7 +46,7 @@ const ITEMS = [
   },
 ];
 
-export function NavRail({ active, onSelect }) {
+export function NavRail({ active, onSelect, activeTunnelCount = 0 }) {
   return (
     <nav className="nav-rail" aria-label="Main">
       {ITEMS.map((item) => (
@@ -45,7 +57,12 @@ export function NavRail({ active, onSelect }) {
           onClick={() => onSelect?.(item.id)}
           title={item.label}
         >
-          <span className="nav-rail-icon">{item.icon}</span>
+          <span className="nav-rail-icon">
+            {item.icon}
+            {item.id === 'tunnels' && activeTunnelCount > 0 ? (
+              <span className="nav-rail-badge">{activeTunnelCount}</span>
+            ) : null}
+          </span>
           <span className="nav-rail-label">{item.label}</span>
         </button>
       ))}

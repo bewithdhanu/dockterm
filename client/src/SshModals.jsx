@@ -25,7 +25,7 @@ export function Modal({ title, onClose, children, wide = false, footer = null })
   );
 }
 
-function useHostFormState(initial) {
+function useHostFormState(initial, initialMeta = null) {
   const [alias, setAlias] = useState(initial?.alias || '');
   const [hostName, setHostName] = useState(initial?.hostName || '');
   const [user, setUser] = useState(initial?.user || '');
@@ -36,6 +36,12 @@ function useHostFormState(initial) {
   const [auth, setAuth] = useState(
     initial?.auth === 'password' ? 'password' : 'key'
   );
+  const [group, setGroup] = useState(initialMeta?.group || '');
+  const [env, setEnv] = useState(initialMeta?.env || '');
+  const [tagsText, setTagsText] = useState(
+    Array.isArray(initialMeta?.tags) ? initialMeta.tags.join(', ') : ''
+  );
+  const [favorite, setFavorite] = useState(Boolean(initialMeta?.favorite));
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
   const [error, setError] = useState(null);
@@ -47,6 +53,10 @@ function useHostFormState(initial) {
     setPort(initial?.port || '');
     setIdentityFile((initial?.identityFile || '').replace(/^["']|["']$/g, ''));
     setAuth(initial?.auth === 'password' ? 'password' : 'key');
+    setGroup(initialMeta?.group || '');
+    setEnv(initialMeta?.env || '');
+    setTagsText(Array.isArray(initialMeta?.tags) ? initialMeta.tags.join(', ') : '');
+    setFavorite(Boolean(initialMeta?.favorite));
     setError(null);
   }, [
     initial?.alias,
@@ -55,6 +65,11 @@ function useHostFormState(initial) {
     initial?.port,
     initial?.identityFile,
     initial?.auth,
+    initialMeta?.group,
+    initialMeta?.env,
+    initialMeta?.favorite,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    Array.isArray(initialMeta?.tags) ? initialMeta.tags.join(',') : '',
   ]);
 
   return {
@@ -70,6 +85,14 @@ function useHostFormState(initial) {
     setIdentityFile,
     auth,
     setAuth,
+    group,
+    setGroup,
+    env,
+    setEnv,
+    tagsText,
+    setTagsText,
+    favorite,
+    setFavorite,
     saving,
     setSaving,
     picking,
@@ -110,6 +133,15 @@ function HostFormFields({
   setIdentityFile,
   auth,
   setAuth,
+  group,
+  setGroup,
+  env,
+  setEnv,
+  tagsText,
+  setTagsText,
+  favorite,
+  setFavorite,
+  availableGroups = [],
   saving,
   picking,
   browseIdentity,
@@ -178,6 +210,50 @@ function HostFormFields({
           onClear={() => setIdentityFile('')}
         />
       )}
+      <div className="host-meta-divider">Organization &amp; Safety</div>
+      <label>
+        <span>Group / Folder</span>
+        <input
+          value={group}
+          onChange={(e) => setGroup(e.target.value)}
+          placeholder="e.g. Production, Staging, Client A"
+          list="dockterm-host-groups"
+        />
+        <datalist id="dockterm-host-groups">
+          {availableGroups.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
+      </label>
+      <label>
+        <span>Environment badge</span>
+        <select
+          value={env}
+          onChange={(e) => setEnv(e.target.value)}
+          disabled={saving}
+        >
+          <option value="">None</option>
+          <option value="prod">Production (Red accent + Danger guard)</option>
+          <option value="staging">Staging (Amber accent)</option>
+          <option value="dev">Development (Green accent)</option>
+        </select>
+      </label>
+      <label>
+        <span>Tags (comma-separated)</span>
+        <input
+          value={tagsText}
+          onChange={(e) => setTagsText(e.target.value)}
+          placeholder="api, eu-west, docker"
+        />
+      </label>
+      <label className="paste-guard-check">
+        <input
+          type="checkbox"
+          checked={favorite}
+          onChange={(e) => setFavorite(e.target.checked)}
+        />
+        <span>Pin to Favorites</span>
+      </label>
     </>
   );
 }
@@ -186,13 +262,16 @@ function HostFormFields({
 export function HostDetailPanel({
   mode,
   initial,
+  initialMeta = null,
+  availableGroups = [],
   titleOverride,
   onClose,
   onSaved,
+  onSaveMeta,
   onDuplicate,
   onDelete,
 }) {
-  const form = useHostFormState(initial);
+  const form = useHostFormState(initial, initialMeta);
   const [ctxMenu, setCtxMenu] = useState(null);
   const [savingAction, setSavingAction] = useState(null); // 'save' | 'connect' | null
   const formRef = useRef(null);
@@ -227,6 +306,17 @@ export function HostDetailPanel({
           identityFile: form.auth === 'password' ? '' : form.identityFile.trim(),
           auth: form.auth,
         },
+      });
+      const savedAlias = data.host?.alias || form.alias.trim();
+      const tags = form.tagsText
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await onSaveMeta?.(savedAlias, {
+        group: form.group.trim(),
+        env: form.env,
+        tags,
+        favorite: form.favorite,
       });
       onSaved?.(data.hosts || [], data.host || null, { connect });
     } catch (err) {
@@ -332,7 +422,11 @@ export function HostDetailPanel({
               className="host-form snippet-side-form-body"
               onSubmit={submit}
             >
-              <HostFormFields {...form} browseIdentity={browseIdentity} />
+              <HostFormFields
+                {...form}
+                availableGroups={availableGroups}
+                browseIdentity={browseIdentity}
+              />
               <div className="side-form-actions">
                 <button
                   type="submit"

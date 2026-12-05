@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { LuChevronDown, LuSearch } from 'react-icons/lu';
+import { LuChevronDown, LuPlay, LuSearch, LuStar } from 'react-icons/lu';
 import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
@@ -24,6 +24,8 @@ export function HostsView({
   onOpenNewHost,
   onOpenEditHost,
   onOpenDuplicateHost,
+  onOpenMultiRun,
+  onOpenCommandPalette,
   selectedAlias,
 }) {
   const {
@@ -35,18 +37,40 @@ export function HostsView({
     filterSort,
     deleteHost,
     markRecent,
+    hostMeta: hostMetaMap = {},
+    toggleFavorite,
+    groups = [],
   } = hostsApi;
 
   const [query, setQuery] = useState('');
+  const [groupFilter, setGroupFilter] = useState('');
+  const [envFilter, setEnvFilter] = useState('');
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
   const gridWrapRef = useRef(null);
-  const { selectedIds, selectOnly, toggle, box } = useMarqueeSelect({
+  const { selectedIds, selectOnly, toggle, clear, box } = useMarqueeSelect({
     containerRef: gridWrapRef,
   });
 
-  const list = useMemo(() => filterSort(query), [filterSort, query]);
+  const hasFavorites = useMemo(
+    () => Object.values(hostMetaMap).some((m) => m?.favorite),
+    [hostMetaMap]
+  );
+  const hasEnvs = useMemo(
+    () => ({
+      prod: Object.values(hostMetaMap).some((m) => m?.env === 'prod'),
+      staging: Object.values(hostMetaMap).some((m) => m?.env === 'staging'),
+      dev: Object.values(hostMetaMap).some((m) => m?.env === 'dev'),
+    }),
+    [hostMetaMap]
+  );
+
+  const list = useMemo(
+    () => filterSort(query, { groupFilter, envFilter, favoritesOnly }),
+    [filterSort, query, groupFilter, envFilter, favoritesOnly]
+  );
 
   const hostStatus = (alias) => {
     if (!hostStatuses) return null;
@@ -122,6 +146,17 @@ export function HostsView({
       onOpenSftp?.(host, { useTailscale: true });
       return;
     }
+    if (actionId === 'toggle-fav') {
+      void toggleFavorite?.(host.alias);
+      return;
+    }
+    if (actionId === 'multi-run') {
+      const targets = selectedIds.size > 1 && selectedIds.has(host.alias)
+        ? [...selectedIds]
+        : [host.alias];
+      onOpenMultiRun?.(targets);
+      return;
+    }
     if (actionId === 'edit') {
       if (!host.editable) {
         alert(
@@ -151,13 +186,23 @@ export function HostsView({
           />
           <input
             type="search"
-            placeholder="Find a host or ssh user@hostname…"
+            placeholder="Find a host, group, tag, or ssh user@hostname…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') tryConnectQuery();
             }}
           />
+          {onOpenCommandPalette ? (
+            <button
+              type="button"
+              className="hosts-cmdk-btn"
+              onClick={onOpenCommandPalette}
+              title="Open Command Palette (⌘K)"
+            >
+              ⌘K
+            </button>
+          ) : null}
           <div className="ts-split-btn hosts-connect-split">
             <button
               type="button"
@@ -223,6 +268,24 @@ export function HostsView({
           >
             Config
           </button>
+          {selectedIds.size >= 2 && onOpenMultiRun ? (
+            <div className="hosts-multi-bar">
+              <button
+                type="button"
+                className="hosts-tool-btn primary"
+                onClick={() => onOpenMultiRun([...selectedIds])}
+              >
+                <LuPlay size={12} aria-hidden="true" /> Run Snippet ({selectedIds.size})
+              </button>
+              <button
+                type="button"
+                className="hosts-tool-btn"
+                onClick={() => clear?.()}
+              >
+                Clear
+              </button>
+            </div>
+          ) : null}
         </div>
         <div className="hosts-toolbar-right">
           <SortDropdown
@@ -232,6 +295,68 @@ export function HostsView({
           />
         </div>
       </div>
+
+      {(hasFavorites || groups.length > 0 || hasEnvs.prod || hasEnvs.staging || hasEnvs.dev) && (
+        <div className="hosts-filter-pills" role="toolbar" aria-label="Filter hosts">
+          <button
+            type="button"
+            className={`filter-pill ${!favoritesOnly && !groupFilter && !envFilter ? 'active' : ''}`}
+            onClick={() => {
+              setFavoritesOnly(false);
+              setGroupFilter('');
+              setEnvFilter('');
+            }}
+          >
+            All ({hosts.length})
+          </button>
+          {hasFavorites && (
+            <button
+              type="button"
+              className={`filter-pill fav ${favoritesOnly ? 'active' : ''}`}
+              onClick={() => setFavoritesOnly((v) => !v)}
+            >
+              <LuStar size={11} /> Favorites
+            </button>
+          )}
+          {hasEnvs.prod && (
+            <button
+              type="button"
+              className={`filter-pill env-prod ${envFilter === 'prod' ? 'active' : ''}`}
+              onClick={() => setEnvFilter((cur) => (cur === 'prod' ? '' : 'prod'))}
+            >
+              Prod
+            </button>
+          )}
+          {hasEnvs.staging && (
+            <button
+              type="button"
+              className={`filter-pill env-staging ${envFilter === 'staging' ? 'active' : ''}`}
+              onClick={() => setEnvFilter((cur) => (cur === 'staging' ? '' : 'staging'))}
+            >
+              Staging
+            </button>
+          )}
+          {hasEnvs.dev && (
+            <button
+              type="button"
+              className={`filter-pill env-dev ${envFilter === 'dev' ? 'active' : ''}`}
+              onClick={() => setEnvFilter((cur) => (cur === 'dev' ? '' : 'dev'))}
+            >
+              Dev
+            </button>
+          )}
+          {groups.map((g) => (
+            <button
+              key={g}
+              type="button"
+              className={`filter-pill ${groupFilter === g ? 'active' : ''}`}
+              onClick={() => setGroupFilter((cur) => (cur === g ? '' : g))}
+            >
+              {g}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="hosts-grid-wrap" ref={gridWrapRef}>
         {loading && <div className="hosts-empty">Loading hosts…</div>}
@@ -250,6 +375,7 @@ export function HostsView({
             {list.map((host) => {
               const status = hostStatus(host.sshAlias || host.alias);
               const os = hostOs(host.sshAlias || host.alias);
+              const meta = hostMetaMap[host.alias] || {};
               const selected =
                 selectedAlias === host.alias || selectedIds.has(host.alias);
               const menuOpen = ctxMenu?.host?.alias === host.alias;
@@ -260,8 +386,10 @@ export function HostsView({
                   tabIndex={0}
                   data-select-id={host.alias}
                   className={`host-card ${status ? `status-${status}` : ''} ${
-                    selected ? 'selected marquee-selected' : ''
-                  } ${menuOpen ? 'menu-open' : ''}`}
+                    meta.env ? `host-env-${meta.env}` : ''
+                  } ${selected ? 'selected marquee-selected' : ''} ${
+                    menuOpen ? 'menu-open' : ''
+                  }`}
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey) {
                       e.preventDefault();
@@ -286,12 +414,32 @@ export function HostsView({
                       title={os?.pretty || os?.label || 'SSH'}
                     />
                     <div className="host-card-body">
-                      <div className="host-card-name" title={host.alias}>
-                        {host.alias}
+                      <div className="host-card-name-row">
+                        <span className="host-card-name" title={host.alias}>
+                          {host.alias}
+                        </span>
+                        {meta.favorite ? (
+                          <LuStar size={11} className="host-fav-star" title="Favorite" />
+                        ) : null}
+                        {meta.env ? (
+                          <span className={`env-badge env-${meta.env}`}>
+                            {meta.env.toUpperCase()}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="host-card-meta" title={hostMeta(host)}>
                         {hostMeta(host)}
                       </div>
+                      {(meta.group || (meta.tags && meta.tags.length > 0)) ? (
+                        <div className="host-card-tags">
+                          {meta.group ? (
+                            <span className="host-group-chip">{meta.group}</span>
+                          ) : null}
+                          {(meta.tags || []).slice(0, 2).map((t) => (
+                            <span key={t} className="host-tag-chip">#{t}</span>
+                          ))}
+                        </div>
+                      ) : null}
                       {!host.editable ? (
                         <div className="host-card-lock">
                           Include / multi-host
@@ -350,6 +498,14 @@ export function HostsView({
           items={[
             { id: 'sftp', label: 'SFTP' },
             { id: 'sftp-ts', label: 'SFTP (Tailscale)' },
+            { separator: true },
+            {
+              id: 'toggle-fav',
+              label: hostMetaMap[ctxMenu.host?.alias]?.favorite
+                ? 'Unpin from Favorites'
+                : 'Pin to Favorites',
+            },
+            { id: 'multi-run', label: 'Run Snippet / Command…' },
             { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },
