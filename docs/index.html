@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>DockTerm — SSH, Dual-Pane SFTP &amp; App-Isolated Tailscale Workspace</title>
+    <title>DockTerm — SSH, Dual-Pane SFTP, Tunnels &amp; App-Isolated Tailscale Workspace</title>
     <meta
       name="description"
-      content="Modern open-source SSH, dual-pane SFTP, and app-isolated Tailscale exit node workspace for macOS, Windows, and Linux. Native ~/.ssh/config sync, snippets, searchable history, split panes, and remote ops tools."
+      content="Modern open-source SSH, dual-pane SFTP, visual port forwarding, SSH key manager, and app-isolated Tailscale workspace for macOS, Windows, and Linux. Command Palette (⌘K), host groups & prod guardrails, Docker/systemd inspector, split-pane broadcast, and terminal search."
     />
     <meta
       name="keywords"
@@ -1030,8 +1030,9 @@
         </h1>
         <p class="hero-sub">
           DockTerm turns <code>~/.ssh/config</code> into a fast desktop workspace with
-          <strong>app-isolated Tailscale exit nodes</strong>, <strong>dual-pane SFTP tabs</strong>,
-          one-click snippets, searchable history, split terminals, and remote ops tools — all local-first.
+          <strong><code>⌘K</code> navigation</strong>, <strong>app-isolated Tailscale exit nodes</strong>,
+          <strong>dual-pane SFTP + auto-sync local editing</strong>, <strong>visual port forwards</strong>,
+          Docker/systemd ops, and production safety guardrails — all local-first.
         </p>
 
         <div class="hero-ctas">
@@ -1069,13 +1070,21 @@
       <!-- Interactive Real Screenshot Stage -->
       <div class="wrap showcase" id="showcase">
         <div class="stage-tabs" role="tablist" aria-label="DockTerm views">
-          <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-shot="session">
+          <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-shot="ops">
             <span class="dot"></span>
-            SSH Workspace
+            SSH &amp; Docker Ops
+          </button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" data-shot="palette">
+            <span class="dot"></span>
+            ⌘K Command Palette
           </button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" data-shot="sftp">
             <span class="dot"></span>
             Dual-Pane SFTP
+          </button>
+          <button type="button" class="stage-tab" role="tab" aria-selected="false" data-shot="tunnels">
+            <span class="dot"></span>
+            Port Forwards
           </button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" data-shot="tailscale">
             <span class="dot"></span>
@@ -1083,7 +1092,7 @@
           </button>
           <button type="button" class="stage-tab" role="tab" aria-selected="false" data-shot="hosts">
             <span class="dot"></span>
-            SSH Hosts &amp; Actions
+            Hosts &amp; Groups
           </button>
         </div>
 
@@ -1091,8 +1100,8 @@
           <div class="stage-window">
             <img
               id="stageImg"
-              src="assets/shot-session.jpg"
-              alt="DockTerm multi-tab SSH workspace with Tailscale routing badge, Snippets drawer, and remote Ops bar"
+              src="assets/shot-ops.jpg"
+              alt="DockTerm multi-tab SSH workspace with Production accent, Tailscale badge, Docker/Systemd Ops drawer, and Parameterized Snippets"
               width="1360"
               height="860"
             />
@@ -1102,7 +1111,7 @@
 
         <div class="stage-meta">
           <p class="stage-caption" id="stageCaption">
-            Multi-tab SSH &amp; SFTP workspace with per-tab Tailscale badges, live xterm.js output, right Snippets drawer, and remote Ops footer.
+            Multi-tab SSH &amp; SFTP workspace with PROD accent, Tailscale routing, zero-agent Docker/Systemd Ops inspector, and parameterized snippets.
           </p>
           <p class="stage-note">
             Real Retina screenshots of DockTerm · Synthetic demo hosts only
@@ -1153,18 +1162,18 @@
                   <path d="m9 14 2 2 4-4"></path>
                 </svg>
               </div>
-              <h3>Dual-Pane SFTP Tabs</h3>
+              <h3>Dual-Pane SFTP + Auto-Sync Edit &amp; Diff</h3>
               <p>
-                First-class SFTP tabs powered by persistent <code>ssh2</code> sessions. Browse Local ↔ Remote or
-                stream files straight between two remote servers with <code>ProxyJump</code>, drag-and-drop,
-                live transfer queue, <code>chmod</code>, and an inline Monaco editor up to 5 MB.
+                First-class SFTP tabs over persistent <code>ssh2</code> sessions. Edit remote files in
+                <strong>VS Code / Cursor / Zed</strong> with automatic upload on save, run <strong>Folder Diff &amp; Sync</strong>,
+                jump straight into <strong>SSH Here</strong>, or edit inline in Monaco up to 5 MB.
               </p>
               <div class="chip-row">
-                <span class="chip blue">Local ↔ Remote</span>
-                <span class="chip blue">Remote ↔ Remote</span>
+                <span class="chip blue">Auto-Sync Editor</span>
+                <span class="chip blue">Folder Diff</span>
+                <span class="chip">SSH Here</span>
                 <span class="chip">ProxyJump</span>
                 <span class="chip">Inline Monaco</span>
-                <span class="chip">Drag &amp; Drop</span>
               </div>
             </article>
 
@@ -1177,15 +1186,16 @@
                   <line x1="6" x2="6.01" y1="18" y2="18"></line>
                 </svg>
               </div>
-              <h3>Native ~/.ssh/config Hosts</h3>
+              <h3>⌘K Palette, Groups &amp; Prod Guardrails</h3>
               <p>
-                Read and write real OpenSSH config with OS auto-detection, synced sorting, Save &amp; Connect,
-                hover-only Tailscale &amp; SFTP/Edit/Delete rail, and a raw Monaco config editor.
+                Jump anywhere with <code>⌘K</code>, organize <code>~/.ssh/config</code> hosts by group, tag,
+                favorite, and <code>PROD</code>/<code>STAGING</code> color coding — with multiline paste preview
+                and destructive command warnings on production hosts.
               </p>
               <div class="chip-row">
-                <span class="chip">Save &amp; Connect</span>
-                <span class="chip">Include-aware</span>
-                <span class="chip">OS Badges</span>
+                <span class="chip">⌘K Palette</span>
+                <span class="chip">Groups &amp; Tags</span>
+                <span class="chip">Paste Guard</span>
               </div>
             </article>
 
@@ -1196,15 +1206,16 @@
                   <polyline points="8 6 2 12 8 18"></polyline>
                 </svg>
               </div>
-              <h3>Snippets &amp; Safe History</h3>
+              <h3>Port Forwards &amp; SSH Key Manager</h3>
               <p>
-                Store named commands in <code>~/.ssh/shippets</code> and run them into any active pane with one click.
-                Search 30 days of host-aware command history while password prompts and TUIs stay automatically excluded.
+                Toggle Local (<code>-L</code>), Remote (<code>-R</code>), and SOCKS5 (<code>-D</code>) tunnels
+                visually with one-click browser launch. Generate Ed25519 keys, fix <code>0600</code> permissions,
+                and deploy via <code>ssh-copy-id</code>.
               </p>
               <div class="chip-row">
-                <span class="chip">~/.ssh/shippets</span>
-                <span class="chip">Secret-safe</span>
-                <span class="chip">One-click run</span>
+                <span class="chip">-L / -R / -D</span>
+                <span class="chip">Ed25519 Keygen</span>
+                <span class="chip">ssh-copy-id</span>
               </div>
             </article>
 
@@ -1216,15 +1227,15 @@
                   <path d="M6 20v-4"></path>
                 </svg>
               </div>
-              <h3>Split Panes &amp; Remote Ops</h3>
+              <h3>Terminal Search, Broadcast &amp; Remote Ops</h3>
               <p>
-                Drag tabs to split horizontally or vertically up to 4 panes. Inspect remote CPU, RAM, disk,
-                public IP, running processes, listening ports, and <code>pkill</code> by PID or port with <code>sudo -n</code>.
+                Search scrollback (<code>⌘F</code>), auto-reconnect dropped sessions, broadcast input across split panes,
+                run <code>{{var}}</code> snippets across multiple hosts in parallel, inspect Docker/systemd, and export Markdown transcripts.
               </p>
               <div class="chip-row">
-                <span class="chip">4-Pane Splits</span>
-                <span class="chip">Procs &amp; Ports</span>
-                <span class="chip">pkill</span>
+                <span class="chip">⌘F Search</span>
+                <span class="chip">Broadcast</span>
+                <span class="chip">Docker &amp; Systemd</span>
               </div>
             </article>
           </div>
@@ -1243,21 +1254,41 @@
           <div class="gallery-grid">
             <figure class="gallery-card" style="margin: 0;">
               <div class="gallery-thumb">
-                <img src="assets/shot-hosts.jpg" alt="DockTerm Hosts view with OS badges and hover action rail" loading="lazy" data-zoom />
+                <img src="assets/shot-hosts.jpg" alt="DockTerm Hosts view with Favorites, Groups, PROD/STAGING badges, and hover action rail" loading="lazy" data-zoom />
               </div>
               <figcaption class="gallery-body">
-                <h3>SSH Hosts &amp; Hover Action Rail</h3>
-                <p>Auto-detected OS icons, synced A–Z / Recent sorting, and a hover-only vertical strip for one-click Tailscale SSH or SFTP / Edit / Duplicate / Delete.</p>
+                <h3>Hosts, Groups, Favorites &amp; Env Badges</h3>
+                <p>Filter by favorites, environment, or group with color-coded PROD/STAGING/DEV accents, OS icons, multi-host snippet runner, and hover Tailscale/SFTP rail.</p>
               </figcaption>
             </figure>
 
             <figure class="gallery-card" style="margin: 0;">
               <div class="gallery-thumb">
-                <img src="assets/shot-sftp.jpg" alt="DockTerm Dual-Pane SFTP workspace with active transfer queue" loading="lazy" data-zoom />
+                <img src="assets/shot-palette.jpg" alt="DockTerm Global Command Palette (⌘K)" loading="lazy" data-zoom />
               </div>
               <figcaption class="gallery-body">
-                <h3>Dual-Pane SFTP &amp; Live Transfers</h3>
-                <p>First-class SFTP tabs with Local ↔ Remote or Remote ↔ Remote streaming, live MB/s transfer queue, drag-and-drop, chmod, and inline Monaco editing.</p>
+                <h3>Global Command Palette (⌘K)</h3>
+                <p>Fuzzy-jump to any SSH host (direct, Tailscale, or SFTP), run parameterized snippets, toggle port forwards, or switch Tailscale exit nodes from the keyboard.</p>
+              </figcaption>
+            </figure>
+
+            <figure class="gallery-card" style="margin: 0;">
+              <div class="gallery-thumb">
+                <img src="assets/shot-sftp.jpg" alt="DockTerm Dual-Pane SFTP workspace with Auto-Sync Local Edits, Diff & Sync, and SSH Here" loading="lazy" data-zoom />
+              </div>
+              <figcaption class="gallery-body">
+                <h3>Dual-Pane SFTP, Auto-Sync Edit &amp; Folder Diff</h3>
+                <p>First-class SFTP tabs with VS Code/Cursor auto-upload on save, Folder Diff &amp; Sync, SSH Here, live MB/s transfer queue, chmod, and inline Monaco editing.</p>
+              </figcaption>
+            </figure>
+
+            <figure class="gallery-card" style="margin: 0;">
+              <div class="gallery-thumb">
+                <img src="assets/shot-tunnels.jpg" alt="DockTerm Visual SSH Port Forwarding Manager" loading="lazy" data-zoom />
+              </div>
+              <figcaption class="gallery-body">
+                <h3>Visual SSH Port Forwarding (Tunnels)</h3>
+                <p>Manage Local (<code>-L</code>), Remote (<code>-R</code>), and SOCKS5 (<code>-D</code>) presets with one-click start/stop, Tailscale tunneling, CLI preview, and browser launch.</p>
               </figcaption>
             </figure>
 
@@ -1267,17 +1298,17 @@
               </div>
               <figcaption class="gallery-body">
                 <h3>App-Only Tailscale &amp; Exit Nodes</h3>
-                <p>Switch exit nodes, inspect your isolated <code>100.x</code> node IP, and tunnel selected SSH/SFTP sessions without altering your system VPN.</p>
+                <p>Switch exit nodes, inspect your isolated <code>100.x</code> node IP, and tunnel selected SSH/SFTP/tunnel sessions without altering your system VPN.</p>
               </figcaption>
             </figure>
 
             <figure class="gallery-card" style="margin: 0;">
               <div class="gallery-thumb">
-                <img src="assets/shot-session.jpg" alt="DockTerm Multi-Tab SSH terminal with Snippets and Ops footer" loading="lazy" data-zoom />
+                <img src="assets/shot-ops.jpg" alt="DockTerm Multi-Tab SSH terminal with Docker/Systemd Ops drawer and Parameterized Snippets" loading="lazy" data-zoom />
               </div>
               <figcaption class="gallery-body">
-                <h3>Multi-Tab Terminal, Snippets &amp; Ops</h3>
-                <p>Run SSH and SFTP tabs side by side with collapsible Hosts and Snippets sidebars, Tailscale indicators, and instant Procs / pkill / Stats access.</p>
+                <h3>Docker/Systemd Ops, Search &amp; Snippets</h3>
+                <p>Zero-agent Docker &amp; systemd inspector with Logs/Shell/Restart, <code>⌘F</code> scrollback search, split-pane broadcast, parameterized snippets, and transcript export.</p>
               </figcaption>
             </figure>
           </div>
@@ -1421,29 +1452,41 @@
 
         // Interactive showcase switcher
         var SHOTS = {
-          session: {
-            src: 'assets/shot-session.jpg',
-            alt: 'DockTerm multi-tab SSH workspace with Tailscale badge, Snippets drawer, and remote Ops footer',
+          ops: {
+            src: 'assets/shot-ops.jpg',
+            alt: 'DockTerm multi-tab SSH workspace with Production accent, Tailscale badge, Docker/Systemd Ops drawer, and Parameterized Snippets',
             caption:
-              'Multi-tab SSH & SFTP workspace with per-tab Tailscale badges, live xterm.js output, right Snippets drawer, and remote Ops footer.',
+              'Multi-tab SSH & SFTP workspace with PROD accent, Tailscale routing, zero-agent Docker/Systemd Ops inspector, and parameterized snippets.',
+          },
+          palette: {
+            src: 'assets/shot-palette.jpg',
+            alt: 'DockTerm Global Command Palette (⌘K) over live workspace',
+            caption:
+              'Global Command Palette (⌘K) — fuzzy-jump to any host (SSH, Tailscale, or SFTP), snippet, open tab, tunnel, or Tailscale exit node.',
           },
           sftp: {
             src: 'assets/shot-sftp.jpg',
-            alt: 'DockTerm Dual-Pane SFTP workspace with Local and Remote panes and live Transfers queue',
+            alt: 'DockTerm Dual-Pane SFTP workspace with Auto-Sync Local Edits, Diff & Sync, SSH Here, and live Transfers queue',
             caption:
-              'Dual-pane SFTP tab (Local ↔ Remote or Remote ↔ Remote) with Tailscale tunneling, streaming transfer queue, chmod, and inline Monaco editor.',
+              'Dual-pane SFTP tab with VS Code/Cursor auto-upload on save, Folder Diff & Sync, SSH Here, streaming transfer queue, and inline Monaco editor.',
+          },
+          tunnels: {
+            src: 'assets/shot-tunnels.jpg',
+            alt: 'DockTerm Visual SSH Port Forwarding (Tunnels) manager',
+            caption:
+              'Visual SSH Port Forwarding manager — toggle Local (-L), Remote (-R), and SOCKS5 (-D) tunnels with Tailscale support and browser launch.',
           },
           tailscale: {
             src: 'assets/shot-tailscale.jpg',
             alt: 'DockTerm App-Only Tailscale and Exit Node switcher popover over a live SSH session',
             caption:
-              'App-isolated userspace Tailscale control — pick an exit node and tunnel individual SSH or SFTP tabs with zero system VPN changes.',
+              'App-isolated userspace Tailscale control — pick an exit node and tunnel individual SSH, SFTP, or tunnel sessions with zero system VPN changes.',
           },
           hosts: {
             src: 'assets/shot-hosts.jpg',
-            alt: 'DockTerm SSH Hosts view with OS badges, hover two-button action rail, and open dropdown menu',
+            alt: 'DockTerm SSH Hosts view with Favorites, Groups, PROD/STAGING badges, and hover action rail',
             caption:
-              'Native ~/.ssh/config host grid with OS badges, synced sorting, and hover-only vertical rail for Tailscale SSH and SFTP / Edit / Delete.',
+              'Native ~/.ssh/config host grid with Favorites, Groups, PROD/STAGING/DEV color coding, multi-host runner, and hover Tailscale/SFTP rail.',
           },
         };
 

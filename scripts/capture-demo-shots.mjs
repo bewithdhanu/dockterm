@@ -275,6 +275,145 @@ const DEMO_HOST_OS = {
   'homelab-pi': { id: 'raspbian', label: 'Raspberry Pi OS', pretty: 'Raspberry Pi OS' },
 };
 
+const DEMO_HOST_META = {
+  'prod-api-01': { favorite: true, group: 'Production', env: 'prod', tags: ['api', 'eu-west'] },
+  'db-primary': { favorite: true, group: 'Production', env: 'prod', tags: ['postgres'] },
+  'k8s-worker-03': { favorite: true, group: 'Production', env: 'prod', tags: ['k8s'] },
+  'edge-eu-west': { favorite: false, group: 'Edge', env: 'prod', tags: ['nginx'] },
+  'staging-web': { favorite: false, group: 'Web Apps', env: 'staging', tags: ['web'] },
+  'bastion-eu': { favorite: false, group: 'Edge', env: 'prod', tags: ['jump'] },
+  'analytics-gpu': { favorite: false, group: 'ML Ops', env: 'staging', tags: ['gpu'] },
+  'build-mac-mini': { favorite: false, group: 'CI / Dev', env: 'dev', tags: ['ci'] },
+  'homelab-pi': { favorite: false, group: 'CI / Dev', env: 'dev', tags: ['arm64'] },
+};
+
+const DEMO_TUNNELS = [
+  {
+    id: 'tun-1',
+    name: 'Prod Postgres Primary',
+    alias: 'db-primary',
+    type: 'local',
+    localHost: '127.0.0.1',
+    localPort: 15432,
+    remoteHost: '127.0.0.1',
+    remotePort: 5432,
+    useTailscale: true,
+    openUrl: '',
+    cliPreview: 'ssh -N -L 127.0.0.1:15432:127.0.0.1:5432 db-primary',
+    status: 'active',
+    pid: 48219,
+    startedAt: Date.now() - 420000,
+    lastError: null,
+  },
+  {
+    id: 'tun-2',
+    name: 'Internal Grafana Dashboard',
+    alias: 'metrics-prom',
+    type: 'local',
+    localHost: '127.0.0.1',
+    localPort: 8080,
+    remoteHost: '127.0.0.1',
+    remotePort: 3000,
+    useTailscale: true,
+    openUrl: 'http://127.0.0.1:8080',
+    cliPreview: 'ssh -N -L 127.0.0.1:8080:127.0.0.1:3000 metrics-prom',
+    status: 'active',
+    pid: 48241,
+    startedAt: Date.now() - 180000,
+    lastError: null,
+  },
+  {
+    id: 'tun-3',
+    name: 'EU Bastion SOCKS5 Proxy',
+    alias: 'bastion-eu',
+    type: 'dynamic',
+    localHost: '127.0.0.1',
+    localPort: 1080,
+    remoteHost: '',
+    remotePort: null,
+    useTailscale: false,
+    openUrl: '',
+    cliPreview: 'ssh -N -D 127.0.0.1:1080 bastion-eu',
+    status: 'stopped',
+    pid: null,
+    startedAt: null,
+    lastError: null,
+  },
+  {
+    id: 'tun-4',
+    name: 'Staging Webhook Callback',
+    alias: 'staging-web',
+    type: 'remote',
+    localHost: '127.0.0.1',
+    localPort: 3001,
+    remoteHost: '127.0.0.1',
+    remotePort: 9000,
+    useTailscale: false,
+    openUrl: '',
+    cliPreview: 'ssh -N -R 127.0.0.1:9000:127.0.0.1:3001 staging-web',
+    status: 'stopped',
+    pid: null,
+    startedAt: null,
+    lastError: null,
+  },
+];
+
+const DEMO_KEYS = [
+  {
+    name: 'id_ed25519_cloud',
+    privatePath: '~/.ssh/id_ed25519_cloud',
+    publicPath: '~/.ssh/id_ed25519_cloud.pub',
+    type: 'ED25519',
+    bits: 256,
+    fingerprint: 'SHA256:4kR9vQ2mN7xP1tL8wY3zB6cF5hJ0dG8sA2eK9uV1nM0',
+    comment: 'alex@cloud-demo',
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoCloudKeyNotARealKey0000000000000000000 alex@cloud-demo',
+    perm: '0600',
+    permWarning: false,
+    modified: Date.now() - 86400000 * 14,
+  },
+  {
+    name: 'id_ed25519_staging',
+    privatePath: '~/.ssh/id_ed25519_staging',
+    publicPath: '~/.ssh/id_ed25519_staging.pub',
+    type: 'ED25519',
+    bits: 256,
+    fingerprint: 'SHA256:9xL2mK8qW4vN6pR1tY7zB3cF5hJ0dG8sA2eK9uV1nX9',
+    comment: 'alex@staging-demo',
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoStagingKeyNotARealKey00000000000000000 alex@staging-demo',
+    perm: '0600',
+    permWarning: false,
+    modified: Date.now() - 86400000 * 30,
+  },
+];
+
+const DEMO_DOCKER = [
+  { id: '8c4f1e29a01b', fullId: '8c4f1e29a01b', name: 'cloud-api-gateway', image: 'ghcr.io/demo/api:v2.4.1', state: 'running', status: 'Up 14 days (healthy)', ports: '0.0.0.0:443->8443/tcp' },
+  { id: '3b91a77c4410', fullId: '3b91a77c4410', name: 'cloud-api-worker-1', image: 'ghcr.io/demo/worker:v2.4.1', state: 'running', status: 'Up 14 days (healthy)', ports: '8080/tcp' },
+  { id: '7a12d9e081f2', fullId: '7a12d9e081f2', name: 'cloud-redis-cache', image: 'redis:7.4-alpine', state: 'running', status: 'Up 29 days (healthy)', ports: '127.0.0.1:6379->6379/tcp' },
+];
+
+const DEMO_SYSTEMD = [
+  { unit: 'cloud-api.service', load: 'loaded', active: 'active', sub: 'running', description: 'Cloud API Production Stack' },
+  { unit: 'nginx.service', load: 'loaded', active: 'active', sub: 'running', description: 'A high performance web server and reverse proxy' },
+  { unit: 'docker.service', load: 'loaded', active: 'active', sub: 'running', description: 'Docker Application Container Engine' },
+];
+
+const DEMO_LOCAL_EDITS = [
+  {
+    id: 'watch-1',
+    sessionId: 'demo-sftp',
+    alias: 'prod-api-01',
+    remotePath: '/srv/cloud-api/nginx.conf',
+    fileName: 'nginx.conf',
+    editor: 'VS Code',
+    status: 'synced',
+    lastSyncedAt: Date.now() - 8000,
+    syncCount: 2,
+    error: null,
+  },
+];
+
 const DEMO_SNIPPETS = [
   {
     id: 'snip-1',
@@ -283,8 +422,8 @@ const DEMO_SNIPPETS = [
   },
   {
     id: 'snip-2',
-    name: 'Tail Nginx Errors',
-    command: 'sudo tail -n 100 -f /var/log/nginx/error.log',
+    name: 'Tail Service Logs (Parameterized)',
+    command: 'journalctl -u {{service:cloud-api}} -n {{lines:100}} -f',
   },
   {
     id: 'snip-3',
@@ -590,6 +729,50 @@ function startDemoServer() {
 
   app.get('/api/ssh-hosts', (_req, res) => {
     res.json({ configPath: '~/.ssh/config', exists: true, hosts: DEMO_HOSTS });
+  });
+
+  app.get('/api/host-meta', (_req, res) => {
+    res.json({ ok: true, meta: DEMO_HOST_META });
+  });
+
+  app.put('/api/host-meta/:alias', (req, res) => {
+    const alias = decodeURIComponent(req.params.alias);
+    DEMO_HOST_META[alias] = { ...(DEMO_HOST_META[alias] || {}), ...(req.body || {}) };
+    res.json({ ok: true, alias, meta: DEMO_HOST_META[alias], all: DEMO_HOST_META });
+  });
+
+  app.get('/api/tunnels', (_req, res) => {
+    res.json({ ok: true, tunnels: DEMO_TUNNELS });
+  });
+
+  app.get('/api/ssh-keys', (_req, res) => {
+    res.json({ ok: true, dir: '~/.ssh', keys: DEMO_KEYS });
+  });
+
+  app.post('/api/ops/docker/list', (_req, res) => {
+    res.json({ ok: true, available: true, containers: DEMO_DOCKER, note: null });
+  });
+
+  app.post('/api/ops/systemd/list', (_req, res) => {
+    res.json({ ok: true, available: true, services: DEMO_SYSTEMD, note: null });
+  });
+
+  app.get('/api/sftp/local-edits', (_req, res) => {
+    res.json({ ok: true, watches: DEMO_LOCAL_EDITS });
+  });
+
+  app.post('/api/sftp/diff', (_req, res) => {
+    res.json({
+      ok: true,
+      leftPath: DEMO_LOCAL_DIR,
+      rightPath: DEMO_REMOTE_DIR,
+      summary: { onlyLeft: 2, onlyRight: 1, leftNewer: 1, rightNewer: 0, different: 0, identical: 7 },
+      items: [
+        { name: 'release-v2.4.1.tar.gz', isDirectory: false, status: 'only-left', left: { path: `${DEMO_LOCAL_DIR}/release-v2.4.1.tar.gz`, size: 148920320 }, right: null },
+        { name: 'nginx.conf', isDirectory: false, status: 'left-newer', left: { path: `${DEMO_LOCAL_DIR}/nginx.conf`, size: 4180 }, right: { path: `${DEMO_REMOTE_DIR}/nginx.conf`, size: 3920 } },
+        { name: 'release-v2.4.0.tar.gz', isDirectory: false, status: 'only-right', left: null, right: { path: `${DEMO_REMOTE_DIR}/release-v2.4.0.tar.gz`, size: 141320192 } },
+      ],
+    });
   });
 
   app.get('/api/ssh-hosts/:alias/os', (req, res) => {
@@ -985,6 +1168,17 @@ async function main() {
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    const pageErrors = [];
+    cdp.ws.on('message', (raw) => {
+      try {
+        const m = JSON.parse(String(raw));
+        if (m.method === 'Runtime.exceptionThrown') {
+          pageErrors.push(m.params?.exceptionDetails?.text || 'Uncaught exception');
+        }
+      } catch {
+        /* ignore */
+      }
+    });
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: VIEWPORT_WIDTH,
       height: VIEWPORT_HEIGHT,
@@ -1146,6 +1340,60 @@ async function main() {
     await sleep(400);
     await cdp.screenshotJpg(path.join(ASSETS_DIR, 'shot-tailscale.jpg'), 92);
     console.log('Captured docs/assets/shot-tailscale.jpg');
+
+    // Close Tailscale popover
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+    await sleep(250);
+
+    // -----------------------------------------------------------------------
+    // SHOT 5: Global Command Palette (⌘K) over live SSH workspace + Docker Ops drawer
+    // -----------------------------------------------------------------------
+    // Open Ops drawer (Docker & Systemd Inspector) on the visible active tab
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('.pane.visible .term-footer-stats-btn')].find((b) => b.textContent.trim() === 'Ops');
+      if (btn) btn.click();
+    })()`);
+    await waitForSelector(cdp, '.pane.visible .remote-ops-drawer');
+    await sleep(550);
+    await cdp.screenshotJpg(path.join(ASSETS_DIR, 'shot-ops.jpg'), 92);
+    console.log('Captured docs/assets/shot-ops.jpg');
+
+    // Open Command Palette via ⌘K
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', modifiers: 4 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', modifiers: 4 });
+    await waitForSelector(cdp, '.cp-dialog');
+    await sleep(350);
+    await cdp.screenshotJpg(path.join(ASSETS_DIR, 'shot-palette.jpg'), 92);
+    console.log('Captured docs/assets/shot-palette.jpg');
+
+    // Close palette & navigate to Port Forwards (Tunnels) view
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+    await sleep(200);
+    await clickSelector(cdp, '.tab.home-tab');
+    await waitForSelector(cdp, '.nav-rail');
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('.nav-rail-item')].find((b) => /Tunnels/i.test(b.textContent || ''));
+      if (btn) btn.click();
+    })()`);
+    await waitForSelector(cdp, '.tunnel-card');
+    await sleep(400);
+    await cdp.screenshotJpg(path.join(ASSETS_DIR, 'shot-tunnels.jpg'), 92);
+    console.log('Captured docs/assets/shot-tunnels.jpg');
+
+    // Also verify Keys view renders cleanly with zero errors
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('.nav-rail-item')].find((b) => /Keys/i.test(b.textContent || ''));
+      if (btn) btn.click();
+    })()`);
+    await waitForSelector(cdp, '.key-card');
+    await sleep(300);
+
+    if (pageErrors.length > 0) {
+      throw new Error(`Uncaught browser errors detected: ${pageErrors.join(' | ')}`);
+    }
+    console.log('Zero browser runtime errors verified across all views.');
 
     console.log('All demo screenshots captured successfully.');
   } finally {

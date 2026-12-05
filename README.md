@@ -5,8 +5,8 @@
 <h1 align="center">DockTerm</h1>
 
 <p align="center">
-  <strong>Modern SSH, Dual-Pane SFTP &amp; App-Isolated Tailscale workspace for macOS, Windows, and Linux.</strong><br />
-  Manage <code>~/.ssh/config</code> hosts, route individual sessions through Tailscale exit nodes, transfer &amp; edit remote files over SFTP, replay snippets, inspect remote processes, and split panes — all in one fast desktop app.
+  <strong>Modern SSH, Dual-Pane SFTP, Port Forwarding &amp; App-Isolated Tailscale workspace for macOS, Windows, and Linux.</strong><br />
+  Manage <code>~/.ssh/config</code> hosts with groups &amp; environment badges, jump anywhere with <code>⌘K</code>, route individual sessions through Tailscale exit nodes, transfer &amp; diff remote files over SFTP, manage port forwards &amp; SSH keys, inspect Docker/systemd, and broadcast across split panes — all local-first.
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/shot-session.jpg" alt="DockTerm multi-tab SSH workspace with Tailscale badge, Snippets drawer, and remote Ops footer" width="960" />
+  <img src="docs/assets/shot-ops.jpg" alt="DockTerm multi-tab SSH workspace with Production accent, Tailscale badge, Docker/Systemd Ops drawer, and Parameterized Snippets" width="960" />
 </p>
 
 <p align="center">
@@ -41,12 +41,22 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/assets/shot-hosts.jpg" alt="DockTerm Hosts view with hover action rail and dropdown" />
-      <p align="center"><strong>SSH Hosts &amp; Quick Actions</strong><br /><sub>OS badges, synced sorting, and hover-only Tailscale &amp; SFTP/Edit/Delete rail.</sub></p>
+      <img src="docs/assets/shot-hosts.jpg" alt="DockTerm Hosts view with Favorites, Groups, PROD/STAGING badges, and hover action rail" />
+      <p align="center"><strong>Hosts, Groups, Favorites &amp; Env Badges</strong><br /><sub>Filter pills, color-coded PROD/STAGING/DEV accents, hover Tailscale &amp; SFTP rail, and multi-select runner.</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/shot-sftp.jpg" alt="DockTerm Dual-Pane SFTP workspace with live transfer queue" />
-      <p align="center"><strong>Dual-Pane SFTP Workspace</strong><br /><sub>First-class SFTP tabs, streaming transfers, drag-and-drop, chmod, and Monaco remote editing.</sub></p>
+      <img src="docs/assets/shot-palette.jpg" alt="DockTerm global Command Palette (⌘K)" />
+      <p align="center"><strong>Global Command Palette (<code>⌘K</code>)</strong><br /><sub>Fuzzy-jump to any host (SSH, Tailscale, or SFTP), snippet, open tab, tunnel, or Tailscale exit node.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/assets/shot-sftp.jpg" alt="DockTerm Dual-Pane SFTP workspace with Auto-Sync Local Edits, Diff & Sync, and SSH Here" />
+      <p align="center"><strong>Dual-Pane SFTP, Auto-Sync Edit &amp; Folder Diff</strong><br /><sub>First-class SFTP tabs, VS Code/Cursor auto-upload, Folder Diff &amp; Sync, SSH Here, and live transfer queue.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/assets/shot-tunnels.jpg" alt="DockTerm Visual SSH Port Forwarding Manager" />
+      <p align="center"><strong>Visual SSH Port Forwarding (Tunnels)</strong><br /><sub>Local (<code>-L</code>), Remote (<code>-R</code>), and SOCKS5 (<code>-D</code>) presets with one-click start/stop, Tailscale support, and browser launch.</sub></p>
     </td>
   </tr>
   <tr>
@@ -55,8 +65,8 @@
       <p align="center"><strong>App-Isolated Tailscale &amp; Exit Nodes</strong><br /><sub>Userspace Tailscale scoped strictly to DockTerm — zero system VPN changes.</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/assets/shot-session.jpg" alt="DockTerm Multi-Tab SSH session with Snippets and Ops footer" />
-      <p align="center"><strong>Multi-Tab Terminal, Snippets &amp; Ops</strong><br /><sub>Per-tab Tailscale indicators, one-click snippets, and remote stats/procs/pkill tools.</sub></p>
+      <img src="docs/assets/shot-ops.jpg" alt="DockTerm Docker & Systemd Ops inspector and Multi-Tab SSH session" />
+      <p align="center"><strong>Docker/Systemd Ops, Search &amp; Transcripts</strong><br /><sub>Zero-agent Docker &amp; systemd inspector, <code>⌘F</code> scrollback search, smart reconnect, and Markdown export.</sub></p>
     </td>
   </tr>
 </table>
@@ -65,44 +75,45 @@
 
 ## Everything Included
 
-### 1. Custom SSH Hosts & `~/.ssh/config` Sync
-- **Native OpenSSH config integration** — reads and writes `~/.ssh/config` directly (`Host`, `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include`, and custom options) with atomic writes and automatic rolling backups.
-- **Fast Host Editor** — add, edit, or duplicate hosts with a native identity-file picker, public/private key preview, encrypted saved password support, and both **Save** and **Save and Connect** actions.
-- **Hover-Only Action Strip** — hovering any host card or left-rail entry smoothly reveals a separated two-button vertical rail: **Tailscale SSH connect** on top and a **quick-action dropdown** (`SFTP`, `SFTP (Tailscale)`, `Edit`, `Duplicate`, `Delete`) below.
-- **Consistent Sorting & OS Badges** — auto-detects remote OS (Ubuntu, Debian, Rocky, Alpine, Fedora, Arch, RHEL, Amazon Linux, macOS, Raspberry Pi, and more) and keeps host sort order synced across the Hosts grid, Session left sidebar, and SFTP host picker.
-- **Full Monaco Config Editor** — open raw `~/.ssh/config` in a syntax-highlighted Monaco editor whenever you want direct OpenSSH control.
+### 1. Fast Navigation, Hosts & `~/.ssh/config` Sync
+- **Global Command Palette (`⌘K` / `Ctrl+K`)** — fuzzy-search across all SSH hosts (`↵` SSH, `⇧↵` Tailscale SSH, `⌥↵` SFTP), snippets, open tabs, port forwards, Tailscale exit nodes, and quick actions.
+- **Native `~/.ssh/config` Sync** — reads and writes real OpenSSH config (`Host`, `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include`) with atomic writes, rolling backups, **Save / Save and Connect**, OS auto-detection badges, and a full **Monaco config editor**.
+- **Groups, Tags, Favorites & Environment Color Coding** — organize hosts into groups and `#tags`, pin favorites to the top, and tag environments (`PROD` red, `STAGING` amber, `DEV` green) for instant visual accents across cards, tabs, and terminal borders.
+- **Hover-Only Two-Button Action Rail** — hover any host card or left-rail row for one-click **Tailscale SSH** and a quick dropdown (`SFTP`, `SFTP (Tailscale)`, `Pin/Unpin`, `Run Snippet`, `Edit`, `Duplicate`, `Delete`).
 
-### 2. App-Isolated Tailscale & Exit Nodes
-- **Strictly App-Scoped** — runs an isolated userspace `tailscaled --tun=userspace-networking` with its own state directory and localhost SOCKS5/HTTP proxies. Your OS routing table, system VPN, and other apps are never touched.
-- **Per-Session Routing Control** — choose **Direct** or **via Tailscale** when launching any SSH session, local terminal, or SFTP tab. Routing is immutable per session so you can run direct and exit-node tabs side by side in the same window.
-- **One-Click Exit Node Switching** — toggle Tailscale, sign in via browser or auth key, view your tailnet & `100.x` node IP, and switch exit nodes straight from the top bar.
-- **Visual Indicators** — Tailscale-routed SSH and SFTP tabs carry a Tailscale badge, subtle blue accent border, and footer pill so you always know which sessions are tunneled.
+### 2. Visual SSH Port Forwarding (Tunnels) & SSH Key Manager
+- **Port Forwarding GUI** — create, edit, start, and stop **Local (`-L`)**, **Remote (`-R`)**, and **Dynamic SOCKS5 (`-D`)** tunnels with keepalives, Tailscale routing, live active badge in the nav rail, copyable `ssh -N` CLI preview, and one-click **Open in Browser**.
+- **Built-In SSH Key Manager** — inspect all keys in `~/.ssh` with algorithm/bits/SHA256 fingerprints, detect and fix overly broad permissions (`chmod 0600`) in one click, generate new **Ed25519 / RSA-4096** keys, and deploy public keys to any host via idempotent **`ssh-copy-id`**.
 
-### 3. Dual-Pane SFTP Workspace
-- **First-Class SFTP Tabs** — open multiple concurrent SFTP sessions as tabs right next to your SSH terminals (with duplicate, rename, `⇧⌘T` reopen, and automatic cleanup on tab close).
-- **Local ↔ Remote & Remote ↔ Remote** — browse your local machine alongside any SSH host, or connect two different remote servers side by side and stream files straight between them.
-- **Full SSH Compatibility** — powered by persistent `ssh2` sessions supporting `ProxyJump` multi-hop chains, Tailscale SOCKS5 tunneling, `~/.ssh/known_hosts` verification/trust prompts, SSH agent, key passphrases, and saved passwords.
-- **Streaming Transfers & Live Queue** — drag and drop files or folders between panes (or straight from Finder/Explorer) with a collapsible Transfers queue showing live speed, byte progress, and per-transfer cancellation.
-- **Remote File Tools & Inline Monaco Editor** — create files/folders, rename, delete, inspect/edit octal & checkbox `chmod` permissions, and open remote text/config files up to 5 MB in an inline **Monaco editor** with direct save-back.
+### 3. Production Safety Guardrails & Terminal Ergonomics
+- **Multiline Paste Preview & Danger Command Guard** — intercepts multiline pastes (or destructive patterns like `rm -rf`, `DROP TABLE`, `reboot`, `systemctl stop` on `PROD` hosts) so you can inspect, edit, or paste without trailing Enter before execution.
+- **In-Terminal Scrollback Search (`⌘F` / `Ctrl+Shift+F`)** — fast highlighted search powered by `@xterm/addon-search` with match count, Case-Sensitive (`Aa`), and Regex (`.*`) toggles.
+- **Smart Reconnect & Keepalives** — SSH sessions run with `ServerAliveInterval=30`; unexpected drops (laptop sleep / Wi-Fi blip) preserve your full scrollback and show an inline **Reconnect** banner.
+- **Broadcast Input across Split Panes** — toggle **Broadcast** in any split-pane tab to type or run snippets simultaneously across all panes in that split.
+- **Session Transcript Export** — download any terminal scrollback as a clean Markdown (`.md`) transcript with host metadata and timestamp.
 
-### 4. Snippets & Searchable Command History
-- **Named Snippets (`~/.ssh/shippets`)** — save frequently used deploy/debug commands as plain JSON, filter them in the collapsible right drawer, and replay into the active terminal with one click (snippet runs stay out of typed history).
-- **Host-Aware Command History** — keeps typed commands with host alias, working directory, and timestamp for instant search, inspection, copy, or re-run.
-- **Smart Secret Redaction** — automatically skips password prompts and full-screen interactive TUIs (`vim`, `htop`, `less`, etc.) so sensitive input never lands in command history.
+### 4. App-Isolated Tailscale & Exit Nodes
+- **Strictly App-Scoped** — runs an isolated userspace `tailscaled --tun=userspace-networking` with its own state directory and localhost SOCKS5/HTTP proxies without touching your OS VPN or routing tables.
+- **Per-Session Immutable Routing** — launch any SSH session, local shell, SFTP tab, or port forward **Direct** or **via Tailscale**, with clear blue Tailscale badges on tabs and footers.
 
-### 5. Multi-Tab Workspace, Split Panes & Themes
-- **Flexible Splits** — drag any terminal tab onto the right or bottom edge of another tab to create side-by-side or stacked split panes (up to 4 panes per tab) for comparing prod, staging, and bastion logs live.
-- **Appearance & Terminal Themes** — Light, Dark, and System app themes plus multiple built-in xterm.js color palettes saved per connection, clickable URLs, and session restore across restarts.
+### 5. Dual-Pane SFTP Workspace (Power Edition)
+- **First-Class SFTP Tabs** — browse Local ↔ Remote or stream files directly Remote ↔ Remote via persistent `ssh2` sessions with `ProxyJump`, Tailscale SOCKS5, `~/.ssh/known_hosts` trust flow, drag-and-drop (including Finder/Explorer drops), `chmod`, and live transfer queue.
+- **Edit in Local Editor with Auto-Upload** — open remote text/config files in **VS Code, Cursor, Zed, or your OS default app**; DockTerm watches the temp file and streams every `⌘S` save straight back over SFTP with a live sync status bar.
+- **Inline Monaco Editor** — edit remote text/config files up to 5 MB right inside DockTerm.
+- **Terminal ↔ SFTP Folder Sync** — open SFTP from any terminal to land in its current remote `pwd`, or click **SSH Here** from any SFTP folder to open an SSH terminal right inside that directory.
+- **Folder Diff & Incremental Sync** — compare left and right directories (`Only Left`, `Only Right`, `Modified`, `Identical`) and sync only selected changes in either direction.
 
-### 6. Built-In Remote Ops Tools
-- **Live Session Footer** — shows connection status, Tailscale badge, live RX/TX throughput, and one-click access to **SFTP**, **Files**, **Procs**, **pkill**, and **Stats**.
-- **Remote System Telemetry** — view remote OS, CPU usage, RAM, disk capacity, and egress public IP (respecting each session's Direct vs Tailscale route).
-- **Processes, Listening Ports & `pkill`** — inspect running processes and open TCP/UDP ports, and terminate processes by PID or port out-of-band (with passwordless `sudo -n` support when permitted).
+### 6. Parameterized Snippets, Multi-Host Runner & Zero-Agent Remote Ops
+- **Parameterized Snippets (`~/.ssh/shippets`)** — use `{{service}}` or `{{lines:100}}` placeholders to prompt for values with live command preview before executing; stays out of typed command history.
+- **Multi-Host Snippet Runner** — `⌘`-click or marquee-select multiple host cards (or click **Run on Hosts…** on any snippet) to execute commands across up to 40 hosts in parallel with per-host exit codes, timing, and stdout/stderr viewer.
+- **Docker & Systemd Quick Inspector (`Ops`)** — inspect remote Docker containers and `systemd` units directly from the session footer with one-click **Logs**, **Exec Shell**, **Restart**, **Start**, and **Stop** (zero server agents required; reuses ControlMaster SSH multiplexing).
+- **Procs, Ports, `pkill` & Telemetry** — live RX/TX rates, CPU/RAM/Disk/Public IP stats, process & listening port tables, and out-of-band `pkill` by PID or port (`sudo -n`).
+- **Secret-Safe Command History** — 30-day searchable host/CWD history that automatically filters out password prompts and full-screen TUIs (`vim`, `htop`, `less`).
 
 ### 7. Local-First Security Architecture
-- **Loopback-Only Authenticated Backend** — the bundled Express/WebSocket server binds to `127.0.0.1` only, enforces strict `Host` and `Origin` checks, and authenticates every API/WebSocket request with a per-launch `DOCKTERM_AUTH_TOKEN`.
-- **Encrypted Password Vault** — saved SSH passwords are encrypted at rest with **AES-256-GCM** using a key protected by the OS keychain via Electron `safeStorage` (Keychain on macOS, DPAPI on Windows, libsecret on Linux).
-- **Safe Session Identity Handling** — private keys are materialized to `0600` ephemeral files scoped to the session lifetime so OpenSSH never rejects permissions, and cleaned up immediately on exit.
+- **Loopback-Only Authenticated Backend** — binds exclusively to `127.0.0.1` with strict `Host`/`Origin` validation and a per-launch `DOCKTERM_AUTH_TOKEN`.
+- **OS-Keychain Encrypted Password Vault** — saved SSH passwords are encrypted at rest with **AES-256-GCM** backed by Electron `safeStorage` (macOS Keychain, Windows DPAPI, Linux libsecret).
+- **ControlMaster Multiplexing & Ephemeral `0600` Identities** — background ops reuse active authenticated SSH sessions seamlessly, and key contents are isolated to ephemeral `0600` temp files cleaned up on exit.
 
 ---
 
@@ -110,15 +121,15 @@
 
 | Category | Capabilities |
 | --- | --- |
-| **SSH Hosts** | `~/.ssh/config` read/write, `Include` & `ProxyJump`, Save & Connect, OS badges, hover 2-button rail, Monaco raw editor |
+| **Navigation & Hosts** | `⌘K` Command Palette, `~/.ssh/config` sync, Groups/Tags/Favorites, `PROD`/`STAGING`/`DEV` badges, Save & Connect, OS badges, Monaco config editor |
+| **Tunnels & Keys** | Local (`-L`) / Remote (`-R`) / SOCKS5 (`-D`) port forwards + browser launch; SSH key inspector, Ed25519/RSA keygen, `chmod 0600` fix, `ssh-copy-id` |
+| **Terminal & Safety** | `⌘F` scrollback search, Smart Reconnect + keepalives, Split-Pane Broadcast Input, Multiline & Prod Danger Paste Guard, Markdown transcript export |
 | **Tailscale** | App-isolated userspace `tailscaled`, SOCKS5/HTTP local proxies, exit node switcher, per-session Direct vs Tailscale routing |
-| **SFTP** | First-class SFTP tabs, dual-pane Local↔Remote & Remote↔Remote, streaming transfers, drag-and-drop, `chmod`, inline Monaco editor |
-| **Snippets** | Named commands in `~/.ssh/shippets`, searchable right drawer, one-click run into active pane |
-| **History** | Searchable 30-day host/CWD command log, detail pane, re-run/copy, password & TUI prompt filtering |
-| **Terminal** | Multi-tab xterm.js, drag-to-split panes, clickable links, Light/Dark/System UI, per-host color themes |
-| **Remote Ops** | CPU/RAM/Disk/Public IP stats, process & port explorer, out-of-band `pkill` by PID or port (`sudo -n`) |
-| **Security** | `127.0.0.1` + per-launch auth token, `Host`/`Origin` guards, OS-keychain AES-256-GCM password encryption |
-| **Desktop** | macOS (arm64/x64), Windows (x64), Linux (x64/arm64) — bundled Node runtime, Finder Quick Actions & `dockterm://` URLs |
+| **SFTP** | First-class SFTP tabs, Local↔Remote & Remote↔Remote streaming, Auto-Upload Local Editor (VS Code/Cursor/Zed), Inline Monaco, Folder Diff & Sync, SSH Here |
+| **Snippets & History** | `~/.ssh/shippets` with `{{var:default}}` parameters, Multi-Host Parallel Runner, 30-day searchable history with password/TUI filtering |
+| **Remote Ops** | Docker & Systemd Inspector (Logs/Shell/Restart/Stop), CPU/RAM/Disk/Public IP stats, Procs/Ports explorer, `pkill` by PID or port |
+| **Security** | `127.0.0.1` + per-launch auth token, `Host`/`Origin` guards, OS-keychain AES-256-GCM password vault, ControlMaster multiplexing |
+| **Desktop** | macOS (arm64/x64), Windows (x64/arm64), Linux (x64/arm64) — bundled Node runtime, Finder Quick Actions & `dockterm://` URLs |
 
 ---
 
@@ -128,9 +139,8 @@ Grab the latest prebuilt installer from **[GitHub Releases](https://github.com/b
 
 | Platform | Architecture | Artifact |
 | --- | --- | --- |
-| **macOS** | Apple Silicon (`arm64`) | `.dmg` / `.zip` |
-| **macOS** | Intel (`x64`) | `.dmg` / `.zip` |
-| **Windows** | `x64` | NSIS `.exe` installer |
+| **macOS** | Apple Silicon (`arm64`) / Intel (`x64`) | `.dmg` / `.zip` |
+| **Windows** | `x64` / `arm64` | NSIS `.exe` installer |
 | **Linux** | `x64` / `arm64` | `.AppImage` |
 
 ### macOS First Launch (Ad-Hoc Signed Releases)
@@ -138,15 +148,11 @@ Community macOS releases are ad-hoc signed. On first launch, macOS Gatekeeper ma
 1. Open **System Settings → Privacy & Security**
 2. Click **Open Anyway** next to **DockTerm**
 
-For full Developer ID signing and notarization instructions, see [docs/macos-signing.md](./docs/macos-signing.md).
+Details: [docs/macos-signing.md](./docs/macos-signing.md).
 
 ### Open Any Folder from Finder (macOS)
-1. In DockTerm, click **DockTerm → Install Finder Menu Items…** (installs Quick Actions into `~/Library/Services`).
-2. Right-click any folder in Finder → **Quick Actions / Services**:
-   - **New DockTerm Tab at Folder** — opens a local shell tab in your existing DockTerm window.
-   - **New DockTerm at Folder** — opens a fresh DockTerm window at that folder.
-
-CLI and URL scheme equivalents:
+1. Open DockTerm → **DockTerm → Install Finder Menu Items…**
+2. Right-click any folder in Finder → **Quick Actions / Services** → **New DockTerm Tab at Folder** or **New DockTerm at Folder**.
 
 ```bash
 open -na DockTerm.app --args --new-tab "/path/to/folder"
@@ -154,9 +160,6 @@ open -na DockTerm.app --args --new-window "/path/to/folder"
 open "dockterm://new-tab?path=/path/to/folder"
 open "dockterm://new-window?path=/path/to/folder"
 ```
-
-### App-Isolated Tailscale Prerequisite
-To enable the top-bar **Tailscale** switcher, install the `tailscale` / `tailscaled` CLI binaries on your system (e.g. `brew install tailscale` on macOS, or via your Linux package manager / Tailscale Windows installer). You do **not** need to run the system Tailscale daemon — DockTerm launches and manages its own isolated userspace instance automatically.
 
 ---
 
@@ -174,8 +177,6 @@ npm run desktop      # Build client, ensure bundled Node runtime, launch Electro
 npm run dist:dir     # Package an unpacked app for your current OS/arch
 ```
 
-### Scripts Reference
-
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` | Run Vite dev server + Express/WebSocket backend concurrently |
@@ -187,53 +188,26 @@ npm run dist:dir     # Package an unpacked app for your current OS/arch
 
 ---
 
-## Architecture
-
-```text
-DockTerm.app (Electron)
-├── Main Process (electron/main.cjs)
-│   ├── OS keychain password encryption key (safeStorage)
-│   ├── Per-launch DOCKTERM_AUTH_TOKEN & loopback port binding
-│   ├── Native menus, Finder Quick Actions, dockterm:// URLs
-│   └── Child process supervisor for bundled Node backend
-├── Renderer (client/ — React + Vite)
-│   ├── xterm.js terminal panes (fit, serialize, web-links)
-│   ├── Dual-pane SFTP workspace & live transfer queue
-│   ├── Monaco Editor (~/.ssh/config + inline remote SFTP files)
-│   └── App-only Tailscale control, Hosts, Snippets, History, Ops
-└── Backend (server/ — Bundled Node + Express + ws)
-    ├── node-pty local & SSH PTY sessions
-    ├── ssh2 persistent SFTP sessions & streaming transfers
-    ├── Isolated userspace tailscaled + SOCKS5/HTTP proxy controller
-    └── ~/.ssh/config parser, AES-256-GCM password store, remote stats/procs
-```
-
----
-
 ## Configuration & Local Data
 
 | Path | Purpose |
 | --- | --- |
 | `~/.ssh/config` | SSH hosts (read/write, atomic save with rolling backups) |
-| `~/.ssh/shippets` | Command snippets (JSON array) |
+| `~/.ssh/shippets` | Command snippets (JSON array, supports `{{var:default}}` parameters) |
 | `~/.ssh/known_hosts` | Host key verification for SSH & SFTP |
+| `~/.config/dockterm/host-meta.json` | Host groups, tags, favorites, and environment badges (`0600`) |
+| `~/.config/dockterm/tunnels.json` | Saved SSH port forwarding presets (`0600`) |
 | `~/.config/dockterm/host-passwords.json` | AES-256-GCM encrypted saved SSH passwords (`0600`) |
 | `~/.config/dockterm/tailscale/` | Isolated app-only Tailscale state & exit node preference (`0700`) |
 | `~/Library/Logs/DockTerm/` (macOS) | Desktop startup & backend logs |
 
 ---
 
-## Documentation
+## Documentation & Support
 
-- **[Feature & Architecture Guide](./docs/features.md)** — Deep dive into SFTP, App-Isolated Tailscale, SSH config handling, and security internals.
+- **[Feature & Architecture Guide](./docs/features.md)** — Deep dive into every feature, shortcut, and security mechanism.
 - **[macOS Signing & Notarization](./docs/macos-signing.md)** — Ad-hoc vs Developer ID signing and GitHub Actions CI setup.
-- **[Demo Screenshot Generator](./docs/mockups/README.md)** — How real app screenshots are captured safely without reading personal `~/.ssh` data.
+- **[Demo Screenshot Generator](./docs/mockups/README.md)** — How real app screenshots are captured safely without touching personal `~/.ssh` data.
 - **[Product Landing Page](https://bewithdhanu.github.io/dockterm/)** — Live GitHub Pages site (`docs/index.html`).
 
----
-
-## Contributing & Support
-
-Issues and pull requests are welcome! For packaging changes, verify with `npm run dist:dir` on your platform before opening a PR.
-
-DockTerm is free and open-source under the [MIT License](./LICENSE). If it saves you time every day, you can support development on [Ko-fi](https://ko-fi.com/bewithdhanu).
+DockTerm is free and open-source under the [MIT License](./LICENSE). Support development on [Ko-fi](https://ko-fi.com/bewithdhanu).

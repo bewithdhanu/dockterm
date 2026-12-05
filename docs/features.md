@@ -1,113 +1,116 @@
 # DockTerm Feature & Architecture Guide
 
-DockTerm combines an OpenSSH host manager, an **app-isolated Tailscale + exit node** layer, a **dual-pane SFTP workspace**, a **multi-tab split terminal**, **snippets**, **command history**, and **remote ops tools** into one fast Electron desktop app.
+DockTerm is a standalone, local-first SSH, Dual-Pane SFTP, Port Forwarding, and App-Isolated Tailscale desktop workspace for macOS, Windows, and Linux.
 
 ---
 
-## 1. SSH Hosts & `~/.ssh/config`
+## 1. Fast Navigation & Host Organization
 
-DockTerm treats your real `~/.ssh/config` as the source of truth — no proprietary database or vendor lock-in.
+### Global Command Palette (`⌘K` / `Ctrl+K`)
+Press **`⌘K`** (macOS) or **`Ctrl+K`** (Windows/Linux) from anywhere in DockTerm to fuzzy-search:
+- **SSH Hosts**: `Enter` connects via SSH · `⇧Enter` connects via Tailscale · `⌥Enter` opens Dual-Pane SFTP · `⇧⌥Enter` opens SFTP via Tailscale
+- **Snippets**: Run any snippet into the active terminal (triggers parameter modal when `{{variables}}` are present)
+- **Open Tabs**: Jump immediately to any terminal, SFTP, or config tab
+- **Port Forwards (Tunnels)**: Start or stop any saved tunnel
+- **Tailscale Exit Nodes**: Switch active exit node or return to Tailnet Direct
+- **Quick Actions**: New Host, New Local Terminal, SFTP, Port Forwards, SSH Key Manager, Edit `~/.ssh/config`
 
-- **Supported directives**: `Host`, `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, `Include` (read-only badge for multi-host or included blocks), and custom directives preserved on edit.
-- **Atomic writes with rolling backups**: Every config change writes to a temporary file and atomically replaces `~/.ssh/config`, pruning old `~/.ssh/config.bak.*` files automatically (keeping the latest 5).
-- **Host editor & Save / Save and Connect**:
-  - Pick an `IdentityFile` natively and inspect key metadata right inside the panel.
-  - Choose key-based or password authentication; saved passwords are stored encrypted (see [Security Architecture](#7-security-architecture)).
-  - Click **Save** to store and close the panel, or **Save and Connect** to store, close, and immediately launch the SSH session.
-- **Hover-only two-button action strip**:
-  - Available on both the **Hosts grid** and the **Session left sidebar** host rail.
-  - Hovering any host card reveals a separated vertical strip on the right:
-    - **Top button**: Launch SSH to that host **via Tailscale**.
-    - **Bottom button (dropdown)**: Open **SFTP**, **SFTP (Tailscale)**, **Edit**, **Duplicate**, or **Delete**.
-- **Consistent sorting & OS badges**:
-  - Sort by **Name A–Z**, **Name Z–A**, or **Recent**. Your chosen sort order stays synced across the Hosts view, Session left sidebar, and SFTP host picker.
-  - Remote OS icons (Ubuntu, Debian, Rocky, Alpine, RHEL, Fedora, Arch, Amazon Linux, macOS, Windows, Raspberry Pi, etc.) are detected automatically and cached locally.
-- **Monaco raw config editor**: Click **Config** anytime to inspect or edit `~/.ssh/config` directly with syntax highlighting.
+### Groups, Tags, Favorites & Environment Badges
+Host organization metadata is stored locally in `~/.config/dockterm/host-meta.json` (`0600`) without cluttering your OpenSSH `~/.ssh/config`:
+- **Favorites**: Pin important hosts to the top of the Hosts grid, left Session rail, and Command Palette.
+- **Groups & `#tags`**: Organize hosts into logical groups (`Production`, `Edge`, `Web Apps`, `Client A`, `Homelab`) and filter with one click from the top filter pill bar.
+- **Environment Color Coding**: Assign `Production` (red), `Staging` (amber), or `Development` (green) to display subtle color accents on host cards, left-rail entries, active tabs, and terminal top borders.
 
----
-
-## 2. App-Isolated Tailscale & Exit Nodes
-
-Most VPN setups switch traffic for your entire laptop. DockTerm embeds a strictly **app-isolated** Tailscale mode instead:
-
-- **Userspace daemon (`tailscaled --tun=userspace-networking`)**:
-  - DockTerm launches its own isolated `tailscaled` process with a dedicated state directory (`~/.config/dockterm/tailscale/`), Unix socket, and ephemeral localhost **SOCKS5** and **HTTP** proxies.
-  - Your system VPN, OS routing tables, and browser/work apps remain completely untouched.
-- **Per-session immutable routing**:
-  - Every SSH session, local terminal, and SFTP tab records whether it was launched **Direct** or **via Tailscale**.
-  - Direct tabs continue bypassing Tailscale even while Tailscale and an exit node are active in the top bar.
-  - Launch via Tailscale using the Tailscale icon on any host card, left-rail row, Connect button, Terminal button, tab bar `+` button, or SFTP dropdown.
-- **Exit node management**:
-  - Click the top-bar **Tailscale** pill to toggle Tailscale on/off, sign in via browser or auth key, view your tailnet name and `100.x` node IP, and switch between available exit nodes (or *None (Tailnet direct)*).
-  - Exit node preference is persisted and re-applied automatically on app startup.
-- **Clear visual distinction**:
-  - Tailscale-routed SSH and SFTP tabs display a Tailscale icon, a subtle blue border accent, and a `Tailscale` badge in the session status bar.
+### Native `~/.ssh/config` Sync
+- Reads and writes `~/.ssh/config` atomically with rolling backups (keeps the latest 5 `.bak` files).
+- Supports `Host`, `HostName`, `User`, `Port`, `IdentityFile`, `ProxyJump`, and `Include`.
+- Edit/Create panel provides **Save** and **Save and Connect** (both auto-close on completion), native key picker + preview, and a full **Monaco raw config editor**.
+- Hovering any host card or left-rail row reveals the separated two-button vertical rail: **Tailscale SSH** on top, and a dropdown (`SFTP`, `SFTP (Tailscale)`, `Pin/Unpin`, `Run Snippet`, `Edit`, `Duplicate`, `Delete`) below.
 
 ---
 
-## 3. Dual-Pane SFTP Workspace
+## 2. Visual SSH Port Forwarding (Tunnels)
 
-DockTerm includes a full **persistent SFTP file manager** built on `ssh2` — no shelling out to `scp` or re-authenticating on every click.
-
-- **First-class SFTP tabs**:
-  - Open SFTP from any host dropdown (`SFTP` or `SFTP (Tailscale)`), from the left navigation rail, or from the **SFTP** button in any active SSH session footer.
-  - Run multiple SFTP tabs simultaneously alongside SSH tabs; duplicate, rename, or reopen closed tabs (`⇧⌘T`). Closing an SFTP tab cleanly disconnects its underlying SSH/SFTP session.
-- **Dual-pane workflows**:
-  - **Local ↔ Remote**: Browse your local machine on the left and a remote SSH host on the right.
-  - **Remote ↔ Remote**: Connect both panes to different remote SSH servers and stream files directly from one server to the other through DockTerm without writing temp files to disk.
-- **Full SSH transport support**:
-  - Multi-hop **`ProxyJump`** chaining.
-  - **Tailscale SOCKS5** tunneling when launched via Tailscale.
-  - **`~/.ssh/known_hosts`** verification with an interactive host-key trust prompt on first connect.
-  - Key auth, encrypted key passphrases, SSH agent, and encrypted saved passwords.
-- **Streaming transfers & live queue**:
-  - Drag and drop files or directories between panes, drop files directly from macOS Finder / Windows Explorer, or click the transfer arrow button.
-  - Live WebSocket-backed **Transfers** drawer displays speed (`MB/s`), transferred/total bytes, percentage bar, completed status, and per-transfer cancellation.
-- **File operations & inline Monaco editor**:
-  - Breadcrumb navigation, instant folder filtering, hidden-file toggle, new folder, new file, rename, recursive delete, and an octal + checkbox **`chmod`** dialog.
-  - Double-click or edit remote text/config files (up to **5 MB**) in an inline **Monaco editor** and save straight back over SFTP.
+Open **Tunnels** from the left navigation rail (shows a live green badge with your active tunnel count):
+- **Local Forward (`-L`)**: Access a remote service locally (e.g., `127.0.0.1:15432 → db-primary → 127.0.0.1:5432` or internal Grafana on `:8080`).
+- **Remote Forward (`-R`)**: Expose a local development port on a remote server.
+- **Dynamic SOCKS5 (`-D`)**: Spin up a local SOCKS5 proxy over any SSH bastion.
+- Presets persist in `~/.config/dockterm/tunnels.json` (`0600`), reuse active ControlMaster sockets or Tailscale routing, enable `ServerAliveInterval=30` keepalives, show live status (`active` / `starting` / `error` / `stopped`) over WebSocket, copy the equivalent `ssh -N ...` CLI command, and offer a one-click **Open** browser button for local HTTP forwards.
 
 ---
 
-## 4. Snippets & Command History
+## 3. Built-In SSH Key Manager
 
-### Snippets (`~/.ssh/shippets`)
-- Stored as a plain JSON array in `~/.ssh/shippets` (permissions `0600`) for easy backup or dotfiles sync.
-- Manage snippets from the **Snippets** section or run them directly from the collapsible **right drawer** inside any active terminal session.
-- Running a snippet sends the command to the focused pane without polluting typed command history.
-
-### Searchable Command History
-- Records typed commands for 30 days with host alias, working directory, and timestamp.
-- Search by keyword, inspect full multiline commands in the detail panel, and click **Run** or **Copy**.
-- Automatically suppresses password prompts and full-screen interactive TUIs (`vim`, `nano`, `less`, `htop`, etc.) so secrets and TUI keystrokes are never stored.
+Open **Keys** from the left navigation rail:
+- Lists all key pairs in `~/.ssh` with algorithm, key length, **SHA256 fingerprint** (`ssh-keygen -lf`), comment, and file permissions.
+- Automatically flags private keys with overly broad permissions (e.g., `0644`) and provides a one-click **Fix 0600** button.
+- **Generate Key**: Create new **Ed25519** or **RSA 4096-bit** key pairs with optional comment and passphrase.
+- **Deploy (`ssh-copy-id`)**: Idempotently append a public key to remote `~/.ssh/authorized_keys` (over Direct SSH or Tailscale) without duplicating existing entries.
 
 ---
 
-## 5. Multi-Tab Terminal, Split Panes & Themes
+## 4. Terminal Ergonomics & Production Safety Guardrails
 
-- **xterm.js PTYs** powered by `node-pty` with `xterm-256color` / `truecolor`, clickable web links, and automatic resize fitting.
-- **Drag-to-split panes**: Drag a terminal tab onto the right or bottom edge of another tab to create side-by-side or stacked split panes (up to 4 panes per tab).
-- **Session persistence**: Open tabs and split layouts can restore cleanly across app restarts.
-- **Themes**: Switch the app UI between **Light**, **Dark**, and **System**, and customize terminal color palettes per connection.
+### Multiline Paste Preview & Danger Command Guard
+- Intercepts terminal pastes containing multiple lines or trailing newlines so accidental newlines don't execute half a script prematurely.
+- Detects destructive patterns (`rm -rf`, `DROP TABLE`, `DROP DATABASE`, `TRUNCATE`, `mkfs`, `dd if=`, `shutdown`, `reboot`, `systemctl stop`, `chmod -R 777 /`) — especially on hosts tagged **`Production`** — and prompts with a clear warning, an editable preview box, **Paste without trailing Enter**, and **Send anyway** / **Cancel**.
+
+### In-Terminal Scrollback Search (`⌘F` / `Ctrl+Shift+F`)
+- Powered by `@xterm/addon-search`.
+- Supports live highlighted matches, match index (`3/12`), Case-Sensitive (`Aa`), Regex (`.*`), and `Enter` / `⇧Enter` navigation.
+
+### Smart Reconnect & Keepalives
+- All SSH PTY sessions configure `-o ServerAliveInterval=30 -o ServerAliveCountMax=3`.
+- Typing `exit` (`exitCode === 0`) closes the tab cleanly as expected; unexpected drops (laptop sleep, Wi-Fi switch, broken pipe) keep your terminal and scrollback open with an inline **Reconnect** banner that restores the session in-place.
+
+### Broadcast Input across Split Panes
+- Drag tabs to split horizontally or vertically (up to 3–4 panes).
+- Multi-pane tabs show a **Broadcast Input** toggle bar: when ON (highlighted in amber across all panes), typing, pasting, or running a snippet sends input simultaneously to every active pane in that split.
+
+### Session Transcript Export
+- Click the **Download** button in any terminal footer to save the clean terminal buffer as a Markdown (`.md`) transcript with host metadata and timestamp.
 
 ---
 
-## 6. Remote Ops Tools
+## 5. App-Isolated Tailscale & Exit Nodes
 
-Every active terminal session includes an interactive footer bar:
-- **Status & throughput**: Live connection dot, host label, Tailscale pill (when tunneled), and real-time RX/TX rates.
-- **Stats**: Remote OS, hostname, architecture, CPU %, RAM usage, disk capacity, and egress public IP (queried through the session's own Direct or Tailscale route, cached for 10 minutes).
-- **Procs & Ports**: Inspect remote/local processes and listening TCP/UDP ports.
-- **pkill**: Terminate a process by PID or listening port out-of-band (with passwordless `sudo -n` support when configured on the remote host).
+- Runs an isolated userspace `tailscaled --tun=userspace-networking` with its own state directory (`~/.config/dockterm/tailscale/`), Unix socket, and localhost SOCKS5/HTTP proxies.
+- Zero modifications to your OS routing tables or system VPN.
+- Per-session immutable routing: run Direct and Tailscale tabs/tunnels/SFTP sessions side by side in the same window.
 
 ---
 
-## 7. Security Architecture
+## 6. Dual-Pane SFTP Workspace
 
-DockTerm is designed for local-only developer and production operations:
+- **First-Class SFTP Tabs**: Built on persistent `ssh2` sessions with `ProxyJump` multi-hop chaining, Tailscale SOCKS5 tunneling, `~/.ssh/known_hosts` verification/trust prompt, drag-and-drop (including Finder/Explorer drops), `chmod`, and a live WebSocket transfer queue.
+- **Edit in Local Editor (Auto-Upload on Save)**: Open remote text/config files in **VS Code, Cursor, Zed, or your OS default editor**; DockTerm watches the `0600` temp file and streams every save straight back over SFTP while displaying a live **Auto-Sync Local Edits** status bar.
+- **Inline Monaco Editor**: Edit remote text/config files up to 5 MB right inside DockTerm.
+- **Terminal ↔ SFTP Folder Sync**: Clicking **SFTP** from a terminal opens directly in the terminal's current remote `pwd`; clicking **SSH Here** in SFTP (or right-clicking any remote folder) opens an SSH terminal already `cd`'d into that folder.
+- **Folder Diff & Incremental Sync**: Click **Diff & Sync** to compare Left vs Right folders (Local ↔ Remote or Remote ↔ Remote), filter by status (`Only Left`, `Only Right`, `Modified`, `Identical`), and sync only selected changes in either direction.
 
-1. **Loopback-only server**: The bundled Express + WebSocket backend binds exclusively to `127.0.0.1` on an ephemeral port.
-2. **Per-launch authentication**: Electron generates a random `DOCKTERM_AUTH_TOKEN` per launch and injects it via an `HttpOnly` cookie / header; every `/api/*` and `/ws` request requires a valid token plus strict loopback `Host` and `Origin` validation.
-3. **OS-keychain encrypted password vault**: Saved SSH passwords are encrypted with **AES-256-GCM** using a master key protected by Electron `safeStorage` (macOS Keychain, Windows DPAPI, Linux libsecret) and stored in `~/.config/dockterm/host-passwords.json` with `0600` permissions.
-4. **Ephemeral `0600` identity files**: When OpenSSH needs a key whose source permissions might be too broad (e.g. synced PEM files), DockTerm writes key contents to an ephemeral `0600` session file and deletes it immediately when the session exits.
-5. **No telemetry, no cloud sync**: All hosts, keys, snippets, history, and Tailscale state stay strictly on your machine.
+---
+
+## 7. Parameterized Snippets, Multi-Host Runner & Remote Ops
+
+### Parameterized Snippets (`~/.ssh/shippets`)
+- Include `{{var}}` or `{{var:default}}` placeholders (e.g., `journalctl -u {{service:cloud-api}} -n {{lines:100}} -f`).
+- Running a parameterized snippet opens a clean modal prefilled with defaults and a live rendered preview before execution.
+
+### Multi-Host Parallel Snippet Runner
+- `⌘`-click or marquee-select multiple host cards in the Hosts grid and click **Run Snippet (N)** — or click **Run on Hosts…** from any snippet detail panel.
+- Executes in parallel across up to 40 hosts (concurrency 6, optional Tailscale toggle) and displays per-host pass/fail status, exit code, duration, and copyable stdout/stderr.
+
+### Zero-Agent Remote Ops Inspector (`Ops`, `Procs`, `pkill`, `Stats`)
+- **Ops (Docker & Systemd)**: List remote Docker containers and `systemd` services over ControlMaster-multiplexed SSH with one-click **Logs**, **Exec Shell** (`docker exec -it`), **Restart**, **Start**, and **Stop** (`sudo -n` aware).
+- **Procs & Ports**: Inspect top CPU/RAM processes and listening TCP/UDP ports, and terminate processes by PID or port out-of-band.
+- **Stats**: Remote OS, architecture, CPU %, RAM, disk capacity, and egress public IP (respecting each session's Direct vs Tailscale route).
+
+---
+
+## 8. Security Architecture
+
+1. **Loopback-only backend**: Express + WebSocket binds strictly to `127.0.0.1` on an ephemeral port.
+2. **Per-launch authentication**: Electron generates a random `DOCKTERM_AUTH_TOKEN` per launch and enforces strict loopback `Host` and `Origin` checks on `/api/*` and `/ws`.
+3. **OS-keychain encrypted password vault**: Saved SSH passwords are encrypted with **AES-256-GCM** using Electron `safeStorage` (macOS Keychain, Windows DPAPI, Linux libsecret).
+4. **ControlMaster multiplexing & ephemeral `0600` identities**: Background probes multiplex over active SSH sessions cleanly, and temporary key files are scoped strictly to session lifetime.
+5. **100% Local-First**: Zero telemetry, zero cloud accounts, zero vendor lock-in.
