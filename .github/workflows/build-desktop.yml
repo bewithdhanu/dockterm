@@ -89,6 +89,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Exclude workspace from Windows Defender lock
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Add-MpPreference -ExclusionPath "${{ github.workspace }}" } catch { Write-Host "Defender exclusion skipped" }
+
       - name: Build renderer + bundle Node runtime + package
         shell: bash
         env:

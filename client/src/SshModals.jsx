@@ -246,7 +246,7 @@ function HostFormFields({
           placeholder="api, eu-west, docker"
         />
       </label>
-      <label className="paste-guard-check">
+      <label className="check-row">
         <input
           type="checkbox"
           checked={favorite}

@@ -360,30 +360,76 @@ const DEMO_TUNNELS = [
 
 const DEMO_KEYS = [
   {
+    id: '/Users/alex/.ssh/id_ed25519_cloud',
     name: 'id_ed25519_cloud',
-    privatePath: '~/.ssh/id_ed25519_cloud',
-    publicPath: '~/.ssh/id_ed25519_cloud.pub',
+    source: 'ssh-dir',
+    privatePath: '/Users/alex/.ssh/id_ed25519_cloud',
+    publicPath: '/Users/alex/.ssh/id_ed25519_cloud.pub',
+    displayPath: '~/.ssh/id_ed25519_cloud',
+    usedByHosts: ['prod-api-01', 'edge-eu-west', 'analytics-gpu', 'redis-cache-02', 'media-cdn-sg'],
     type: 'ED25519',
     bits: 256,
     fingerprint: 'SHA256:4kR9vQ2mN7xP1tL8wY3zB6cF5hJ0dG8sA2eK9uV1nM0',
     comment: 'alex@cloud-demo',
     publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoCloudKeyNotARealKey0000000000000000000 alex@cloud-demo',
+    hasPublicKey: true,
     perm: '0600',
     permWarning: false,
     modified: Date.now() - 86400000 * 14,
   },
   {
+    id: '/Users/alex/.ssh/id_ed25519_staging',
     name: 'id_ed25519_staging',
-    privatePath: '~/.ssh/id_ed25519_staging',
-    publicPath: '~/.ssh/id_ed25519_staging.pub',
+    source: 'ssh-dir',
+    privatePath: '/Users/alex/.ssh/id_ed25519_staging',
+    publicPath: '/Users/alex/.ssh/id_ed25519_staging.pub',
+    displayPath: '~/.ssh/id_ed25519_staging',
+    usedByHosts: ['staging-web'],
     type: 'ED25519',
     bits: 256,
     fingerprint: 'SHA256:9xL2mK8qW4vN6pR1tY7zB3cF5hJ0dG8sA2eK9uV1nX9',
     comment: 'alex@staging-demo',
     publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDemoStagingKeyNotARealKey00000000000000000 alex@staging-demo',
+    hasPublicKey: true,
     perm: '0600',
     permWarning: false,
     modified: Date.now() - 86400000 * 30,
+  },
+  {
+    id: '/Users/alex/keys/aws-prod-eu.pem',
+    name: 'aws-prod-eu.pem',
+    source: 'ssh-config',
+    privatePath: '/Users/alex/keys/aws-prod-eu.pem',
+    publicPath: null,
+    displayPath: '~/keys/aws-prod-eu.pem',
+    usedByHosts: ['worker-us-east', 'db-primary'],
+    type: 'RSA',
+    bits: 4096,
+    fingerprint: 'SHA256:7pM4kN9vQ2xR1tL8wY3zB6cF5hJ0dG8sA2eK9uV1nP3',
+    comment: '',
+    publicKey: '',
+    hasPublicKey: true,
+    perm: '0600',
+    permWarning: false,
+    modified: Date.now() - 86400000 * 45,
+  },
+  {
+    id: '/Users/alex/keys/legacy-bastion.pem',
+    name: 'legacy-bastion.pem',
+    source: 'ssh-config',
+    privatePath: '/Users/alex/keys/legacy-bastion.pem',
+    publicPath: null,
+    displayPath: '~/keys/legacy-bastion.pem',
+    usedByHosts: ['bastion-eu'],
+    type: 'RSA',
+    bits: 2048,
+    fingerprint: 'SHA256:2bH8vC5mK1xP9tL4wY6zB3cF5hJ0dG8sA2eK9uV1nQ8',
+    comment: '',
+    publicKey: '',
+    hasPublicKey: true,
+    perm: '0644',
+    permWarning: true,
+    modified: Date.now() - 86400000 * 90,
   },
 ];
 
@@ -747,6 +793,19 @@ function startDemoServer() {
 
   app.get('/api/ssh-keys', (_req, res) => {
     res.json({ ok: true, dir: '~/.ssh', keys: DEMO_KEYS });
+  });
+
+  app.post('/api/ssh-keys/public-key', (req, res) => {
+    const id = req.body?.keyId || req.body?.keyName || '';
+    const found = DEMO_KEYS.find((k) => k.id === id || k.name === id);
+    if (!found) return res.status(404).json({ ok: false, error: 'Key not found' });
+    res.json({
+      ok: true,
+      publicKey:
+        found.publicKey ||
+        `ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDemoDerivedKeyNotReal00000000000000000000000 ${found.name}`,
+      derived: !found.publicKey,
+    });
   });
 
   app.post('/api/ops/docker/list', (_req, res) => {
@@ -1378,17 +1437,109 @@ async function main() {
       if (btn) btn.click();
     })()`);
     await waitForSelector(cdp, '.tunnel-card');
-    await sleep(400);
+    // Open right-side Edit drawer on first tunnel so screenshot shows both cards & right-side drawer!
+    await clickSelector(cdp, '.tunnel-card:first-child');
+    await waitForSelector(cdp, '.tunnel-detail-panel');
+    await sleep(350);
+
+    // Verify Tailscale checkbox inside TunnelDetailPanel is actually interactive & toggles cleanly!
+    const tsCheckResult = await cdp.eval(`(() => {
+      const cb = document.querySelector('.tunnel-detail-panel input[type="checkbox"]');
+      if (!cb) return { ok: false, reason: 'missing checkbox' };
+      const before = cb.checked;
+      cb.click();
+      const after = cb.checked;
+      cb.click(); // restore
+      const rect = cb.getBoundingClientRect();
+      return { ok: before !== after && rect.width <= 24 && rect.height <= 24, before, after, w: rect.width, h: rect.height };
+    })()`);
+    if (!tsCheckResult?.ok) {
+      throw new Error(`Tunnel checkbox check failed: ${JSON.stringify(tsCheckResult)}`);
+    }
+    await sleep(200);
     await cdp.screenshotJpg(path.join(ASSETS_DIR, 'shot-tunnels.jpg'), 92);
     console.log('Captured docs/assets/shot-tunnels.jpg');
 
-    // Also verify Keys view renders cleanly with zero errors
+    const verifyDir = process.env.DOCKTERM_VERIFY_DIR || '';
+    if (verifyDir) {
+      fs.mkdirSync(verifyDir, { recursive: true });
+      await cdp.screenshotJpg(path.join(verifyDir, 'verify-tunnels.jpg'), 92);
+    }
+
+    // Also verify Keys view + right-side KeyDetailPanel render cleanly with zero errors
     await cdp.eval(`(() => {
       const btn = [...document.querySelectorAll('.nav-rail-item')].find((b) => /Keys/i.test(b.textContent || ''));
       if (btn) btn.click();
     })()`);
     await waitForSelector(cdp, '.key-card');
+    await sleep(350);
+    await clickSelector(cdp, '.key-card:first-child');
+    await waitForSelector(cdp, '.key-detail-panel');
+    await sleep(350);
+    if (verifyDir) {
+      await cdp.screenshotJpg(path.join(verifyDir, 'verify-keys.jpg'), 92);
+    }
+
+    // Verify HostDetailPanel checkbox ("Pin to Favorites") + PasteGuard modal spacing
+    await cdp.eval(`(() => {
+      const btn = [...document.querySelectorAll('.nav-rail-item')].find((b) => /Hosts/i.test(b.textContent || ''));
+      if (btn) btn.click();
+    })()`);
+    await waitForSelector(cdp, '.host-card');
+    await sleep(250);
+    await clickSelector(cdp, '.hosts-tool-btn.primary');
+    await waitForSelector(cdp, '.host-detail-panel');
     await sleep(300);
+    const hostCheckResult = await cdp.eval(`(() => {
+      const cb = document.querySelector('.host-detail-panel input[type="checkbox"]');
+      if (!cb) return { ok: false, reason: 'missing checkbox' };
+      const before = cb.checked;
+      cb.click();
+      const after = cb.checked;
+      const rect = cb.getBoundingClientRect();
+      return { ok: before !== after && rect.width <= 24 && rect.height <= 24, before, after, w: rect.width, h: rect.height };
+    })()`);
+    if (!hostCheckResult?.ok) {
+      throw new Error(`Host checkbox check failed: ${JSON.stringify(hostCheckResult)}`);
+    }
+    if (verifyDir) {
+      await cdp.screenshotJpg(path.join(verifyDir, 'verify-host-drawer.jpg'), 92);
+    }
+
+    // Trigger PasteGuard modal in active terminal tab to verify button spacing & checkbox
+    await cdp.eval(`(() => {
+      const tab = [...document.querySelectorAll('.tab:not(.home-tab):not(.sftp-tab)')][0];
+      if (tab) tab.click();
+    })()`);
+    await sleep(450);
+    await cdp.eval(`(() => {
+      const el = document.querySelector('.pane.visible .terminal-host');
+      if (!el) return;
+      const ev = new Event('paste', { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'clipboardData', {
+        value: { getData: () => 'docker compose pull\\ndocker compose up -d\\n' },
+      });
+      el.dispatchEvent(ev);
+    })()`);
+    await waitForSelector(cdp, '.paste-guard-body', 5000);
+    await sleep(300);
+    const gapCheck = await cdp.eval(`(() => {
+      const actions = document.querySelector('.paste-guard-body .modal-actions');
+      const btns = [...(actions?.querySelectorAll('button') || [])];
+      if (btns.length < 3) return { ok: false, count: btns.length };
+      const r0 = btns[0].getBoundingClientRect();
+      const r1 = btns[1].getBoundingClientRect();
+      const r2 = btns[2].getBoundingClientRect();
+      const gap1 = Math.round(r1.left - r0.right);
+      const gap2 = Math.round(r2.left - r1.right);
+      return { ok: gap1 >= 8 && gap2 >= 8, gap1, gap2 };
+    })()`);
+    if (!gapCheck?.ok) {
+      throw new Error(`PasteGuard modal button gap check failed: ${JSON.stringify(gapCheck)}`);
+    }
+    if (verifyDir) {
+      await cdp.screenshotJpg(path.join(verifyDir, 'verify-paste-guard.jpg'), 92);
+    }
 
     if (pageErrors.length > 0) {
       throw new Error(`Uncaught browser errors detected: ${pageErrors.join(' | ')}`);

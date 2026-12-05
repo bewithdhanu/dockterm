@@ -43,7 +43,7 @@ export function SnippetVarsModal({ snippet, onRun, onClose }) {
       wide
     >
       <form className="host-form snippet-vars-form" onSubmit={submit}>
-        <p className="modal-hint" style={{ marginTop: 0 }}>
+        <p className="detail-hint" style={{ marginTop: 0 }}>
           Fill in the parameters below before sending this snippet to the terminal.
         </p>
 

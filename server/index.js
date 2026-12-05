@@ -80,6 +80,7 @@ import {
   listSshKeys,
   generateSshKey,
   fixSshKeyPermissions,
+  readOrDerivePublicKey,
   copySshKeyToHost,
 } from './sshKeys.js';
 import {
@@ -425,6 +426,22 @@ app.get('/api/ssh-keys', async (_req, res) => {
 app.post('/api/ssh-keys/generate', async (req, res) => {
   try {
     res.json({ ok: true, ...(await generateSshKey(req.body || {})) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ssh-keys/public-key', async (req, res) => {
+  try {
+    const id = req.body?.keyId || req.body?.keyName || '';
+    res.json(await readOrDerivePublicKey(id));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/ssh-keys/fix-perms', async (req, res) => {
+  try {
+    const id = req.body?.keyId || req.body?.keyName || '';
+    res.json({ ok: true, ...(await fixSshKeyPermissions(id)) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }

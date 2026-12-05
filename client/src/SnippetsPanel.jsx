@@ -103,7 +103,7 @@ function SnippetFormPanel({ mode, initial, onClose, onSaved }) {
             spellCheck={false}
           />
         </label>
-        <p className="modal-hint">
+        <p className="detail-hint">
           Supports parameters like <code>{'{{service}}'}</code> or{' '}
           <code>{'{{lines:100}}'}</code> — prompted before running.
         </p>

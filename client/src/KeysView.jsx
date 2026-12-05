@@ -1,117 +1,194 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LuCheck,
   LuCopy,
+  LuFolderKey,
   LuKeyRound,
   LuPlus,
   LuRefreshCw,
+  LuSearch,
   LuSend,
+  LuServer,
   LuShieldAlert,
   LuShieldCheck,
 } from 'react-icons/lu';
-import { Modal } from './SshModals.jsx';
 
-function GenerateKeyModal({ onGenerated, onClose }) {
+export const KEYS_CHANGED_EVENT = 'dockterm:ssh-keys-changed';
+
+export function notifyKeysChanged(keys = null) {
+  try {
+    window.dispatchEvent(new CustomEvent(KEYS_CHANGED_EVENT, { detail: { keys } }));
+  } catch {
+    /* ignore */
+  }
+}
+
+async function fetchPublicKeyFor(sshKey) {
+  if (sshKey?.publicKey) {
+    return { publicKey: sshKey.publicKey, derived: false };
+  }
+  const res = await fetch('/api/ssh-keys/public-key', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keyId: sshKey.id || sshKey.privatePath || sshKey.name }),
+  });
+  const data = await res.json();
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return { publicKey: data.publicKey || '', derived: Boolean(data.derived) };
+}
+
+/** Right-side drawer for Generating a new SSH key or Inspecting & Deploying an existing key. */
+export function KeyDetailPanel({
+  mode = 'view', // 'generate' | 'view'
+  sshKey = null,
+  hosts = [],
+  onClose,
+  onKeysUpdated,
+}) {
+  // Generate form state
   const [name, setName] = useState('id_ed25519_work');
   const [type, setType] = useState('ed25519');
   const [comment, setComment] = useState('');
   const [passphrase, setPassphrase] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
+  const [genBusy, setGenBusy] = useState(false);
+  const [genError, setGenError] = useState(null);
 
-  const submit = async (e) => {
+  // Inspect / Deploy state
+  const [pubText, setPubText] = useState(sshKey?.publicKey || '');
+  const [pubDerived, setPubDerived] = useState(false);
+  const [pubLoading, setPubLoading] = useState(false);
+  const [pubError, setPubError] = useState(null);
+  const [copiedField, setCopiedField] = useState(null);
+  const [fixingPerms, setFixingPerms] = useState(false);
+
+  const [deployAlias, setDeployAlias] = useState(hosts[0]?.alias || '');
+  const [useTailscale, setUseTailscale] = useState(false);
+  const [deployBusy, setDeployBusy] = useState(false);
+  const [deployResult, setDeployResult] = useState(null);
+  const [deployError, setDeployError] = useState(null);
+
+  useEffect(() => {
+    setGenError(null);
+    setDeployResult(null);
+    setDeployError(null);
+    setPubError(null);
+    setCopiedField(null);
+    setDeployAlias((cur) => cur || hosts[0]?.alias || '');
+
+    if (mode !== 'view' || !sshKey) {
+      setPubText('');
+      setPubDerived(false);
+      setPubLoading(false);
+      return;
+    }
+
+    if (sshKey.publicKey) {
+      setPubText(sshKey.publicKey);
+      setPubDerived(false);
+      setPubLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setPubText('');
+    setPubDerived(false);
+    setPubLoading(true);
+    fetchPublicKeyFor(sshKey)
+      .then((res) => {
+        if (cancelled) return;
+        setPubText(res.publicKey);
+        setPubDerived(res.derived);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPubError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setPubLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, sshKey?.id, sshKey?.publicKey, sshKey?.perm, hosts]);
+
+  const copyText = async (field, text) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField((cur) => (cur === field ? null : cur)), 1500);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleGenerate = async (e) => {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
+    setGenBusy(true);
+    setGenError(null);
     try {
       const res = await fetch('/api/ssh-keys/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), type, comment: comment.trim(), passphrase }),
+        body: JSON.stringify({
+          name: name.trim(),
+          type,
+          comment: comment.trim(),
+          passphrase,
+        }),
       });
       const data = await res.json();
       if (!res.ok || data.ok === false) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      onGenerated?.(data.keys || []);
+      const next = Array.isArray(data.keys) ? data.keys : [];
+      onKeysUpdated?.(next);
+      notifyKeysChanged(next);
       onClose?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setGenError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setGenBusy(false);
     }
   };
 
-  return (
-    <Modal title="Generate SSH Key Pair" onClose={onClose}>
-      <form className="host-form" onSubmit={submit}>
-        {error && <div className="form-error">{error}</div>}
-        <label>
-          <span>Key filename (inside ~/.ssh/)</span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="id_ed25519_prod"
-            required
-            autoFocus
-          />
-        </label>
-        <label>
-          <span>Algorithm</span>
-          <select value={type} onChange={(e) => setType(e.target.value)}>
-            <option value="ed25519">Ed25519 (Recommended · fast &amp; modern)</option>
-            <option value="rsa">RSA 4096-bit (Legacy compatibility)</option>
-          </select>
-        </label>
-        <label>
-          <span>Comment (optional)</span>
-          <input
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            placeholder="you@workstation"
-          />
-        </label>
-        <label>
-          <span>Passphrase (optional)</span>
-          <input
-            type="password"
-            value={passphrase}
-            onChange={(e) => setPassphrase(e.target.value)}
-            placeholder="Leave empty for no passphrase"
-          />
-        </label>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={busy}>
-            {busy ? 'Generating…' : 'Generate Key'}
-          </button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
+  const handleFixPerms = async () => {
+    if (!sshKey) return;
+    setFixingPerms(true);
+    try {
+      const res = await fetch('/api/ssh-keys/fix-perms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyId: sshKey.id || sshKey.privatePath || sshKey.name }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.keys)) {
+        onKeysUpdated?.(data.keys);
+        notifyKeysChanged(data.keys);
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      setFixingPerms(false);
+    }
+  };
 
-function CopyIdModal({ sshKey, hosts, onClose }) {
-  const [alias, setAlias] = useState(hosts[0]?.alias || '');
-  const [useTailscale, setUseTailscale] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-
-  const submit = async (e) => {
+  const handleDeploy = async (e) => {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
-    setResult(null);
+    if (!sshKey || !deployAlias.trim()) return;
+    setDeployBusy(true);
+    setDeployError(null);
+    setDeployResult(null);
     try {
       const res = await fetch('/api/ssh-keys/copy-id', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          keyId: sshKey.id || sshKey.privatePath || sshKey.name,
           keyName: sshKey.name,
-          alias: alias.trim(),
+          alias: deployAlias.trim(),
           useTailscale,
         }),
       });
@@ -119,73 +196,306 @@ function CopyIdModal({ sshKey, hosts, onClose }) {
       if (!res.ok || data.ok === false) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      setResult(
+      setDeployResult(
         data.alreadyPresent
           ? `Key is already authorized on ${data.alias}.`
-          : `Authorized ${sshKey.name}.pub on ${data.alias} (~/.ssh/authorized_keys).`
+          : `Authorized ${sshKey.name} on ${data.alias} (~/.ssh/authorized_keys).`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setDeployError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      setDeployBusy(false);
     }
   };
 
-  return (
-    <Modal title={`Deploy Key · ${sshKey.name}.pub`} onClose={onClose}>
-      <form className="host-form" onSubmit={submit}>
-        {error && <div className="form-error">{error}</div>}
-        {result && <div className="form-success">{result}</div>}
-        <label>
-          <span>Target SSH Host</span>
-          {hosts.length > 0 ? (
-            <select value={alias} onChange={(e) => setAlias(e.target.value)} required>
-              {hosts.map((h) => (
-                <option key={h.alias} value={h.alias}>
-                  {h.alias} ({h.user ? `${h.user}@` : ''}{h.hostName || h.alias})
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              value={alias}
-              onChange={(e) => setAlias(e.target.value)}
-              placeholder="user@host"
-              required
-            />
-          )}
-        </label>
-        <label className="paste-guard-check">
-          <input
-            type="checkbox"
-            checked={useTailscale}
-            onChange={(e) => setUseTailscale(e.target.checked)}
-          />
-          <span>Connect via app-only Tailscale</span>
-        </label>
-        <p className="modal-hint">
-          Safely appends your public key to remote <code>~/.ssh/authorized_keys</code> without creating duplicates.
-        </p>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>
-            Close
-          </button>
-          <button type="submit" className="btn primary" disabled={busy}>
-            {busy ? 'Deploying…' : 'Deploy Public Key'}
-          </button>
+  if (mode === 'generate') {
+    return (
+      <aside className="right-drawer detail-panel key-detail-panel" aria-label="Generate SSH key">
+        <div className="right-drawer-body snippet-detail-body">
+          <div className="snippet-side-form">
+            <div className="detail-panel-header embedded side-form-header">
+              <div>
+                <div className="detail-panel-title">Generate SSH Key</div>
+                <div className="detail-panel-sub">Saved to ~/.ssh/ with 0600 permissions</div>
+              </div>
+              <div className="detail-panel-header-actions">
+                <button
+                  type="button"
+                  className="side-form-close"
+                  onClick={onClose}
+                  title="Close"
+                  aria-label="Close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+
+            <form className="host-form snippet-side-form-body" onSubmit={handleGenerate}>
+              {genError && <div className="form-error">{genError}</div>}
+              <label>
+                <span>Key filename (inside ~/.ssh/)</span>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="id_ed25519_prod"
+                  required
+                  autoFocus
+                />
+              </label>
+              <label>
+                <span>Algorithm</span>
+                <select value={type} onChange={(e) => setType(e.target.value)}>
+                  <option value="ed25519">Ed25519 (Recommended · fast &amp; modern)</option>
+                  <option value="rsa">RSA 4096-bit (Legacy compatibility)</option>
+                </select>
+              </label>
+              <label>
+                <span>Comment (optional)</span>
+                <input
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="you@workstation"
+                />
+              </label>
+              <label>
+                <span>Passphrase (optional)</span>
+                <input
+                  type="password"
+                  value={passphrase}
+                  onChange={(e) => setPassphrase(e.target.value)}
+                  placeholder="Leave empty for no passphrase"
+                />
+              </label>
+              <div className="side-form-actions">
+                <button type="button" className="btn ghost side-form-save" onClick={onClose}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn primary side-form-save" disabled={genBusy}>
+                  {genBusy ? 'Generating…' : 'Generate Key'}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
-      </form>
-    </Modal>
+      </aside>
+    );
+  }
+
+  if (!sshKey) return null;
+
+  return (
+    <aside className="right-drawer detail-panel key-detail-panel" aria-label="SSH key details">
+      <div className="right-drawer-body snippet-detail-body">
+        <div className="snippet-side-form">
+          <div className="detail-panel-header embedded side-form-header">
+            <div style={{ minWidth: 0 }}>
+              <div className="detail-panel-title" title={sshKey.name}>
+                {sshKey.name}
+              </div>
+              <div className="detail-panel-sub">
+                {sshKey.type}
+                {sshKey.bits ? ` · ${sshKey.bits}-bit` : ''} ·{' '}
+                {sshKey.source === 'ssh-config' ? 'SSH Config IdentityFile' : '~/.ssh'}
+              </div>
+            </div>
+            <div className="detail-panel-header-actions">
+              <button
+                type="button"
+                className="side-form-close"
+                onClick={onClose}
+                title="Close"
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+
+          <div className="key-detail-sections">
+            <div className="key-meta-box">
+              <div className="key-meta-row">
+                <span className="key-meta-label">Location</span>
+                <div className="key-meta-val-wrap">
+                  <code className="allow-text-select" title={sshKey.privatePath || sshKey.publicPath}>
+                    {sshKey.displayPath || sshKey.privatePath || sshKey.publicPath}
+                  </code>
+                  <button
+                    type="button"
+                    className="btn-icon-text"
+                    onClick={() => copyText('path', sshKey.privatePath || sshKey.publicPath || '')}
+                    title="Copy full file path"
+                  >
+                    {copiedField === 'path' ? <LuCheck size={12} /> : <LuCopy size={12} />}
+                  </button>
+                </div>
+              </div>
+
+              {sshKey.perm ? (
+                <div className="key-meta-row">
+                  <span className="key-meta-label">Permissions</span>
+                  <div className="key-meta-val-wrap">
+                    {sshKey.permWarning ? (
+                      <button
+                        type="button"
+                        className="perm-warn-btn"
+                        disabled={fixingPerms}
+                        onClick={handleFixPerms}
+                      >
+                        <LuShieldAlert size={12} />
+                        {fixingPerms ? 'Fixing…' : `${sshKey.perm} · Fix to 0600`}
+                      </button>
+                    ) : (
+                      <span className="perm-ok-badge">
+                        <LuShieldCheck size={12} /> {sshKey.perm} (Secure)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {sshKey.comment ? (
+                <div className="key-meta-row">
+                  <span className="key-meta-label">Comment</span>
+                  <span className="key-meta-text allow-text-select">{sshKey.comment}</span>
+                </div>
+              ) : null}
+            </div>
+
+            {sshKey.fingerprint ? (
+              <div className="key-detail-block">
+                <div className="key-detail-block-head">
+                  <span>SHA256 Fingerprint</span>
+                  <button
+                    type="button"
+                    className="btn-icon-text"
+                    onClick={() => copyText('fp', sshKey.fingerprint)}
+                  >
+                    {copiedField === 'fp' ? <LuCheck size={12} /> : <LuCopy size={12} />}
+                    {copiedField === 'fp' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+                <pre className="key-code-block allow-text-select">{sshKey.fingerprint}</pre>
+              </div>
+            ) : null}
+
+            {sshKey.usedByHosts?.length > 0 ? (
+              <div className="key-detail-block">
+                <div className="key-detail-block-head">
+                  <span>Used by {sshKey.usedByHosts.length} SSH Host{sshKey.usedByHosts.length === 1 ? '' : 's'}</span>
+                </div>
+                <div className="key-hosts-chips">
+                  {sshKey.usedByHosts.map((alias) => (
+                    <span key={alias} className="key-host-chip">
+                      <LuServer size={11} /> {alias}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="key-detail-block">
+              <div className="key-detail-block-head">
+                <span>
+                  Public Key
+                  {pubDerived ? ' (Derived)' : ''}
+                </span>
+                {pubText ? (
+                  <button
+                    type="button"
+                    className="btn-icon-text"
+                    onClick={() => copyText('pub', pubText)}
+                  >
+                    {copiedField === 'pub' ? <LuCheck size={12} /> : <LuCopy size={12} />}
+                    {copiedField === 'pub' ? 'Copied' : 'Copy .pub'}
+                  </button>
+                ) : null}
+              </div>
+              {pubLoading ? (
+                <div className="detail-hint">Extracting public key…</div>
+              ) : pubError ? (
+                <div className="detail-hint">{pubError}</div>
+              ) : pubText ? (
+                <pre className="key-code-block key-pub-block allow-text-select">{pubText}</pre>
+              ) : (
+                <div className="detail-hint">No public key available.</div>
+              )}
+            </div>
+
+            <div className="host-meta-divider">Deploy via ssh-copy-id</div>
+            <form className="host-form" onSubmit={handleDeploy}>
+              {deployError && <div className="form-error">{deployError}</div>}
+              {deployResult && <div className="form-success">{deployResult}</div>}
+
+              <label>
+                <span>Target SSH Host</span>
+                {hosts.length > 0 ? (
+                  <select
+                    value={deployAlias}
+                    onChange={(e) => setDeployAlias(e.target.value)}
+                    required
+                  >
+                    {hosts.map((h) => (
+                      <option key={h.alias} value={h.alias}>
+                        {h.alias} ({h.user ? `${h.user}@` : ''}
+                        {h.hostName || h.alias})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={deployAlias}
+                    onChange={(e) => setDeployAlias(e.target.value)}
+                    placeholder="user@host"
+                    required
+                  />
+                )}
+              </label>
+
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={useTailscale}
+                  onChange={(e) => setUseTailscale(e.target.checked)}
+                />
+                <span>Connect via app-only Tailscale</span>
+              </label>
+
+              <p className="detail-hint" style={{ margin: 0 }}>
+                Safely appends this public key to remote <code>~/.ssh/authorized_keys</code> without duplicates.
+              </p>
+
+              <button
+                type="submit"
+                className="btn primary"
+                disabled={deployBusy || (!pubText && !sshKey.hasPublicKey)}
+              >
+                <LuSend size={13} />
+                {deployBusy ? 'Deploying…' : 'Deploy Public Key'}
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </aside>
   );
 }
 
-export function KeysView({ hosts = [] }) {
+export function KeysView({
+  selectedKeyId = null,
+  onOpenGenerate,
+  onSelectKey,
+  onKeysSync,
+}) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [showGen, setShowGen] = useState(false);
-  const [copyKey, setCopyKey] = useState(null);
-  const [copiedName, setCopiedName] = useState(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all'); // 'all' | 'ssh-dir' | 'ssh-config' | 'warn'
+  const [copiedId, setCopiedId] = useState(null);
+  const [copyBusyId, setCopyBusyId] = useState(null);
+  const onKeysSyncRef = useRef(onKeysSync);
+  onKeysSyncRef.current = onKeysSync;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -196,7 +506,9 @@ export function KeysView({ hosts = [] }) {
       if (!res.ok || data.ok === false) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      setKeys(Array.isArray(data.keys) ? data.keys : []);
+      const list = Array.isArray(data.keys) ? data.keys : [];
+      setKeys(list);
+      onKeysSyncRef.current?.(list);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -206,34 +518,100 @@ export function KeysView({ hosts = [] }) {
 
   useEffect(() => {
     void load();
+    const onChanged = (e) => {
+      if (Array.isArray(e?.detail?.keys)) {
+        setKeys(e.detail.keys);
+        onKeysSyncRef.current?.(e.detail.keys);
+      } else {
+        void load();
+      }
+    };
+    window.addEventListener(KEYS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(KEYS_CHANGED_EVENT, onChanged);
   }, [load]);
 
   const copyPublicKey = async (k) => {
-    if (!k.publicKey) return;
+    const id = k.id || k.name;
+    setCopyBusyId(id);
+    setError(null);
     try {
-      await navigator.clipboard.writeText(k.publicKey);
-      setCopiedName(k.name);
-      setTimeout(() => setCopiedName((cur) => (cur === k.name ? null : cur)), 1600);
-    } catch {
-      /* ignore */
+      const { publicKey } = await fetchPublicKeyFor(k);
+      if (!publicKey) throw new Error('Public key unavailable');
+      await navigator.clipboard.writeText(publicKey);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1600);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCopyBusyId(null);
     }
   };
 
   const fixPerms = async (k) => {
     try {
-      const res = await fetch(
-        `/api/ssh-keys/${encodeURIComponent(k.name)}/fix-perms`,
-        { method: 'POST' }
-      );
+      const res = await fetch('/api/ssh-keys/fix-perms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyId: k.id || k.privatePath || k.name }),
+      });
       const data = await res.json();
-      if (res.ok && Array.isArray(data.keys)) setKeys(data.keys);
+      if (res.ok && Array.isArray(data.keys)) {
+        setKeys(data.keys);
+        onKeysSync?.(data.keys);
+      }
     } catch {
       /* ignore */
     }
   };
 
+  const counts = useMemo(() => {
+    let sshDir = 0;
+    let sshConfig = 0;
+    let warn = 0;
+    for (const k of keys) {
+      if (k.source === 'ssh-config') sshConfig += 1;
+      else sshDir += 1;
+      if (k.permWarning) warn += 1;
+    }
+    return { sshDir, sshConfig, warn };
+  }, [keys]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return keys.filter((k) => {
+      if (filter === 'ssh-dir' && k.source === 'ssh-config') return false;
+      if (filter === 'ssh-config' && k.source !== 'ssh-config') return false;
+      if (filter === 'warn' && !k.permWarning) return false;
+      if (!q) return true;
+      const hay = [
+        k.name,
+        k.displayPath,
+        k.type,
+        k.fingerprint,
+        k.comment,
+        ...(k.usedByHosts || []),
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [keys, filter, query]);
+
   return (
     <div className="hosts-view keys-view">
+      <div className="hosts-search-row">
+        <div className="hosts-search">
+          <LuSearch className="hosts-search-icon" size={16} aria-hidden="true" />
+          <input
+            type="search"
+            placeholder="Search SSH keys by name, path, host alias, or fingerprint…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
       <div className="hosts-toolbar">
         <div className="hosts-toolbar-left">
           <div className="view-heading">
@@ -244,7 +622,7 @@ export function KeysView({ hosts = [] }) {
           <button
             type="button"
             className="hosts-tool-btn primary"
-            onClick={() => setShowGen(true)}
+            onClick={() => onOpenGenerate?.()}
           >
             <LuPlus size={14} aria-hidden="true" /> Generate Key
           </button>
@@ -254,101 +632,179 @@ export function KeysView({ hosts = [] }) {
         </div>
         <div className="hosts-toolbar-right">
           <span className="muted-hint">
-            Inspect fingerprints, fix 0600 permissions, and deploy keys with ssh-copy-id
+            Scans ~/.ssh and every IdentityFile in ~/.ssh/config
           </span>
         </div>
       </div>
 
-      {error && <div className="form-error" style={{ margin: '0 24px 12px' }}>{error}</div>}
+      {keys.length > 0 && (
+        <div className="hosts-filter-pills" role="toolbar" aria-label="Filter SSH keys">
+          <button
+            type="button"
+            className={`filter-pill ${filter === 'all' ? 'active' : ''}`}
+            onClick={() => setFilter('all')}
+          >
+            All ({keys.length})
+          </button>
+          <button
+            type="button"
+            className={`filter-pill ${filter === 'ssh-dir' ? 'active' : ''}`}
+            onClick={() => setFilter(filter === 'ssh-dir' ? 'all' : 'ssh-dir')}
+          >
+            ~/.ssh ({counts.sshDir})
+          </button>
+          {counts.sshConfig > 0 && (
+            <button
+              type="button"
+              className={`filter-pill ${filter === 'ssh-config' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'ssh-config' ? 'all' : 'ssh-config')}
+            >
+              From SSH Config ({counts.sshConfig})
+            </button>
+          )}
+          {counts.warn > 0 && (
+            <button
+              type="button"
+              className={`filter-pill env-staging ${filter === 'warn' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'warn' ? 'all' : 'warn')}
+            >
+              <LuShieldAlert size={12} /> Perm Warnings ({counts.warn})
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="form-error" style={{ margin: '0 24px 12px' }}>
+          {error}
+        </div>
+      )}
 
       <div className="tunnels-grid-wrap">
         {loading ? (
-          <div className="hosts-empty">Scanning ~/.ssh…</div>
+          <div className="hosts-empty">Scanning ~/.ssh and ~/.ssh/config keys…</div>
         ) : keys.length === 0 ? (
           <div className="hosts-empty">
             No SSH keys found in <code>~/.ssh</code> — click <strong>Generate Key</strong> to create an Ed25519 key pair.
           </div>
+        ) : filtered.length === 0 ? (
+          <div className="hosts-empty">No SSH keys match your search.</div>
         ) : (
-          <div className="tunnels-grid">
-            {keys.map((k) => (
-              <div key={k.name} className="tunnel-card key-card">
-                <div className="tunnel-card-head">
-                  <div className="tunnel-card-title-wrap">
-                    <LuKeyRound size={15} className="key-card-icon" />
-                    <span className="tunnel-card-name">{k.name}</span>
-                    <span className="tunnel-type-badge type-local">
-                      {k.type}{k.bits ? ` · ${k.bits}` : ''}
-                    </span>
-                    {k.perm ? (
-                      k.permWarning ? (
-                        <button
-                          type="button"
-                          className="perm-warn-btn"
-                          onClick={() => fixPerms(k)}
-                          title="Private key permissions are too open for OpenSSH — click to chmod 0600"
-                        >
-                          <LuShieldAlert size={12} /> {k.perm} · Fix 0600
-                        </button>
+          <div className="keys-grid">
+            {filtered.map((k) => {
+              const keyId = k.id || k.name;
+              const isSelected = selectedKeyId === keyId;
+              const hostCount = k.usedByHosts?.length || 0;
+              return (
+                <div
+                  key={keyId}
+                  className={`tunnel-card key-card clickable ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onSelectKey?.(k)}
+                >
+                  <div className="key-card-top">
+                    <div className="key-card-title-row">
+                      <span className="key-card-avatar">
+                        {k.source === 'ssh-config' ? (
+                          <LuFolderKey size={15} />
+                        ) : (
+                          <LuKeyRound size={15} />
+                        )}
+                      </span>
+                      <div className="key-card-ident">
+                        <div className="key-card-name" title={k.name}>
+                          {k.name}
+                        </div>
+                        <div className="key-card-path" title={k.displayPath || k.privatePath}>
+                          {k.displayPath || k.comment || '~/.ssh'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="key-card-badges">
+                      <span className="tunnel-type-badge type-local">
+                        {k.type}
+                        {k.bits ? ` · ${k.bits}` : ''}
+                      </span>
+                      {k.perm ? (
+                        k.permWarning ? (
+                          <button
+                            type="button"
+                            className="perm-warn-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void fixPerms(k);
+                            }}
+                            title="Permissions too open for OpenSSH — click to chmod 0600"
+                          >
+                            <LuShieldAlert size={11} /> {k.perm} · Fix
+                          </button>
+                        ) : (
+                          <span className="perm-ok-badge" title="Private key permissions OK">
+                            <LuShieldCheck size={11} /> {k.perm}
+                          </span>
+                        )
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {k.fingerprint ? (
+                    <div className="key-fp-pill" title={k.fingerprint}>
+                      <code>{k.fingerprint}</code>
+                    </div>
+                  ) : null}
+
+                  <div className="key-card-bottom">
+                    <div className="key-card-usage">
+                      {hostCount > 0 ? (
+                        <>
+                          {k.usedByHosts.slice(0, 2).map((alias) => (
+                            <span key={alias} className="key-host-chip" title={`Used by ${alias}`}>
+                              {alias}
+                            </span>
+                          ))}
+                          {hostCount > 2 ? (
+                            <span className="key-host-more">+{hostCount - 2}</span>
+                          ) : null}
+                        </>
                       ) : (
-                        <span className="perm-ok-badge" title="Private key permissions OK">
-                          <LuShieldCheck size={12} /> {k.perm}
+                        <span className="key-card-comment" title={k.comment || ''}>
+                          {k.comment || (k.source === 'ssh-config' ? 'SSH Config key' : '~/.ssh key')}
                         </span>
-                      )
-                    ) : null}
-                  </div>
-                </div>
+                      )}
+                    </div>
 
-                {k.fingerprint ? (
-                  <div className="tunnel-route-line">
-                    <code className="allow-text-select">{k.fingerprint}</code>
-                  </div>
-                ) : null}
-
-                <div className="tunnel-card-foot">
-                  <div className="tunnel-card-meta">
-                    {k.comment || (k.publicPath ? '~/.ssh/' + k.name + '.pub' : 'Private key only')}
-                  </div>
-                  <div className="tunnel-card-actions">
-                    {k.publicKey ? (
-                      <>
+                    <div
+                      className="key-card-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {k.hasPublicKey || k.publicKey ? (
                         <button
                           type="button"
                           className="btn-icon-text"
+                          disabled={copyBusyId === keyId}
                           onClick={() => copyPublicKey(k)}
+                          title="Copy OpenSSH public key"
                         >
-                          {copiedName === k.name ? <LuCheck size={13} /> : <LuCopy size={13} />}
-                          {copiedName === k.name ? 'Copied .pub' : 'Copy .pub'}
+                          {copiedId === keyId ? <LuCheck size={12} /> : <LuCopy size={12} />}
+                          {copiedId === keyId ? 'Copied' : 'Copy .pub'}
                         </button>
-                        <button
-                          type="button"
-                          className="btn-icon-text primary"
-                          onClick={() => setCopyKey(k)}
-                        >
-                          <LuSend size={13} /> Deploy (ssh-copy-id)
-                        </button>
-                      </>
-                    ) : null}
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn-icon-text primary"
+                        onClick={() => onSelectKey?.(k)}
+                        title="Inspect key & deploy via ssh-copy-id"
+                      >
+                        <LuSend size={12} /> Deploy
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
-
-      {showGen && (
-        <GenerateKeyModal
-          onGenerated={(next) => setKeys(next)}
-          onClose={() => setShowGen(false)}
-        />
-      )}
-      {copyKey && (
-        <CopyIdModal
-          sshKey={copyKey}
-          hosts={hosts}
-          onClose={() => setCopyKey(null)}
-        />
-      )}
     </div>
   );
 }

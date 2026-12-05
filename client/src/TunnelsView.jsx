@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LuArrowRightLeft,
+  LuCheck,
   LuCopy,
   LuExternalLink,
   LuPencil,
   LuPlay,
   LuPlus,
+  LuSearch,
   LuSquare,
   LuTrash2,
 } from 'react-icons/lu';
-import { Modal } from './SshModals.jsx';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
 
 export const TUNNELS_UPDATE_EVENT = 'dockterm:tunnels-update';
@@ -25,8 +26,27 @@ function openExternalUrl(url) {
   window.open(target, '_blank', 'noopener,noreferrer');
 }
 
-function TunnelFormModal({ initial, hosts, onSaved, onClose }) {
-  const isEdit = Boolean(initial?.id);
+function buildCliPreview({ type, alias, localHost, localPort, remoteHost, remotePort }) {
+  const host = alias?.trim() || '<host>';
+  const lh = localHost?.trim() || '127.0.0.1';
+  const lp = localPort || '8080';
+  const rh = remoteHost?.trim() || '127.0.0.1';
+  const rp = remotePort || '80';
+  if (type === 'dynamic') return `ssh -N -D ${lh}:${lp} ${host}`;
+  if (type === 'remote') return `ssh -N -R ${rh}:${rp}:${lh}:${lp} ${host}`;
+  return `ssh -N -L ${lh}:${lp}:${rh}:${rp} ${host}`;
+}
+
+/** Right-side create / edit drawer for a port forward (matches HostDetailPanel & SnippetDetailPanel). */
+export function TunnelDetailPanel({
+  mode = 'add',
+  initial = null,
+  hosts = [],
+  onClose,
+  onSaved,
+  onDelete,
+}) {
+  const isEdit = mode === 'edit' && Boolean(initial?.id);
   const [name, setName] = useState(initial?.name || '');
   const [alias, setAlias] = useState(initial?.alias || hosts[0]?.alias || '');
   const [type, setType] = useState(initial?.type || 'local');
@@ -37,11 +57,49 @@ function TunnelFormModal({ initial, hosts, onSaved, onClose }) {
   const [useTailscale, setUseTailscale] = useState(Boolean(initial?.useTailscale));
   const [openUrl, setOpenUrl] = useState(initial?.openUrl || '');
   const [saving, setSaving] = useState(false);
+  const [savingAction, setSavingAction] = useState(null); // 'save' | 'start' | null
   const [error, setError] = useState(null);
+  const formRef = useRef(null);
 
-  const submit = async (e) => {
-    e.preventDefault();
+  useEffect(() => {
+    setName(initial?.name || '');
+    setAlias(initial?.alias || hosts[0]?.alias || '');
+    setType(initial?.type || 'local');
+    setLocalHost(initial?.localHost || '127.0.0.1');
+    setLocalPort(String(initial?.localPort || '8080'));
+    setRemoteHost(initial?.remoteHost || '127.0.0.1');
+    setRemotePort(String(initial?.remotePort || '80'));
+    setUseTailscale(Boolean(initial?.useTailscale));
+    setOpenUrl(initial?.openUrl || '');
+    setError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initial?.id, mode]);
+
+  const hostOptions = useMemo(() => {
+    const list = [...hosts];
+    if (alias && !list.some((h) => h.alias === alias)) {
+      list.unshift({ alias, hostName: alias });
+    }
+    return list;
+  }, [hosts, alias]);
+
+  const cliPreview = useMemo(
+    () =>
+      buildCliPreview({
+        type,
+        alias,
+        localHost,
+        localPort,
+        remoteHost,
+        remotePort,
+      }),
+    [type, alias, localHost, localPort, remoteHost, remotePort]
+  );
+
+  const runSave = async ({ autoStart = false } = {}) => {
+    if (saving) return;
     setSaving(true);
+    setSavingAction(autoStart ? 'start' : 'save');
     setError(null);
     try {
       const payload = {
@@ -70,131 +128,255 @@ function TunnelFormModal({ initial, hosts, onSaved, onClose }) {
       if (!res.ok || data.ok === false) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      onSaved?.(data.tunnels || []);
+
+      let nextTunnels = data.tunnels || [];
+      const savedTunnel = data.tunnel || (isEdit ? initial : null);
+
+      if (autoStart && savedTunnel?.id) {
+        const startRes = await fetch(
+          `/api/tunnels/${encodeURIComponent(savedTunnel.id)}/start`,
+          { method: 'POST' }
+        );
+        const startData = await startRes.json();
+        if (!startRes.ok || startData.ok === false) {
+          onSaved?.(nextTunnels, savedTunnel);
+          throw new Error(startData.error || `Saved, but failed to start (HTTP ${startRes.status})`);
+        }
+        if (Array.isArray(startData.tunnels)) {
+          nextTunnels = startData.tunnels;
+        }
+      }
+
+      onSaved?.(nextTunnels, savedTunnel);
       onClose?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
+      setSavingAction(null);
     }
   };
 
+  const submit = (e) => {
+    e.preventDefault();
+    void runSave({ autoStart: false });
+  };
+
+  const handleSaveAndStart = () => {
+    if (formRef.current && !formRef.current.reportValidity()) return;
+    void runSave({ autoStart: true });
+  };
+
   return (
-    <Modal
-      title={isEdit ? 'Edit Port Forward' : 'New Port Forward'}
-      onClose={onClose}
+    <aside
+      className="right-drawer detail-panel tunnel-detail-panel"
+      aria-label={isEdit ? 'Edit port forward' : 'New port forward'}
     >
-      <form className="host-form" onSubmit={submit}>
-        {error && <div className="form-error">{error}</div>}
-        <label>
-          <span>Label (optional)</span>
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Prod Postgres / Internal Grafana"
-            autoFocus
-          />
-        </label>
-        <label>
-          <span>SSH Host</span>
-          {hosts.length > 0 ? (
-            <select value={alias} onChange={(e) => setAlias(e.target.value)} required>
-              {hosts.map((h) => (
-                <option key={h.alias} value={h.alias}>
-                  {h.alias} ({h.hostName || h.alias})
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              value={alias}
-              onChange={(e) => setAlias(e.target.value)}
-              placeholder="prod-api-01"
-              required
-            />
-          )}
-        </label>
-        <label>
-          <span>Forward Type</span>
-          <select value={type} onChange={(e) => setType(e.target.value)}>
-            <option value="local">Local (-L) — Access remote port locally</option>
-            <option value="remote">Remote (-R) — Expose local port on remote</option>
-            <option value="dynamic">Dynamic (-D) — Local SOCKS5 proxy</option>
-          </select>
-        </label>
-        <div className="tunnel-form-row">
-          <label>
-            <span>Local bind host</span>
-            <input
-              value={localHost}
-              onChange={(e) => setLocalHost(e.target.value)}
-              placeholder="127.0.0.1"
-            />
-          </label>
-          <label>
-            <span>Local port</span>
-            <input
-              value={localPort}
-              onChange={(e) => setLocalPort(e.target.value)}
-              inputMode="numeric"
-              required
-            />
-          </label>
-        </div>
-        {type !== 'dynamic' && (
-          <div className="tunnel-form-row">
-            <label>
-              <span>Remote target host</span>
-              <input
-                value={remoteHost}
-                onChange={(e) => setRemoteHost(e.target.value)}
-                placeholder="127.0.0.1"
-              />
-            </label>
-            <label>
-              <span>Remote target port</span>
-              <input
-                value={remotePort}
-                onChange={(e) => setRemotePort(e.target.value)}
-                inputMode="numeric"
-                required
-              />
-            </label>
+      <div className="right-drawer-body snippet-detail-body">
+        <div className="snippet-side-form">
+          <div className="detail-panel-header embedded side-form-header">
+            <div>
+              <div className="detail-panel-title">
+                {isEdit ? 'Edit Port Forward' : 'New Port Forward'}
+              </div>
+              <div className="detail-panel-sub">
+                {isEdit ? initial?.name || initial?.alias || 'Tunnel' : 'Local, Remote, or SOCKS5'}
+              </div>
+            </div>
+            <div className="detail-panel-header-actions">
+              {isEdit && initial ? (
+                <button
+                  type="button"
+                  className="btn-icon-text danger"
+                  onClick={() => onDelete?.(initial)}
+                  title="Delete tunnel"
+                  aria-label="Delete tunnel"
+                >
+                  <LuTrash2 size={13} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="side-form-close"
+                onClick={onClose}
+                title="Close"
+                aria-label="Close"
+              >
+                ×
+              </button>
+            </div>
           </div>
-        )}
-        {type === 'local' && (
-          <label>
-            <span>Browser URL (optional)</span>
-            <input
-              value={openUrl}
-              onChange={(e) => setOpenUrl(e.target.value)}
-              placeholder={`http://127.0.0.1:${localPort || '8080'}`}
-            />
-          </label>
-        )}
-        <label className="paste-guard-check">
-          <input
-            type="checkbox"
-            checked={useTailscale}
-            onChange={(e) => setUseTailscale(e.target.checked)}
-          />
-          <span>Tunnel SSH connection via app-only Tailscale</span>
-        </label>
-        <div className="modal-actions">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={saving}>
-            {saving ? 'Saving…' : 'Save tunnel'}
-          </button>
+
+          <form
+            ref={formRef}
+            className="host-form snippet-side-form-body"
+            onSubmit={submit}
+          >
+            {error && <div className="form-error">{error}</div>}
+
+            <label>
+              <span>Label (optional)</span>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. Prod Postgres / Internal Grafana"
+                autoFocus
+              />
+            </label>
+
+            <label>
+              <span>SSH Host</span>
+              {hostOptions.length > 0 ? (
+                <select value={alias} onChange={(e) => setAlias(e.target.value)} required>
+                  {hostOptions.map((h) => (
+                    <option key={h.alias} value={h.alias}>
+                      {h.alias}
+                      {h.hostName && h.hostName !== h.alias ? ` (${h.hostName})` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={alias}
+                  onChange={(e) => setAlias(e.target.value)}
+                  placeholder="prod-api-01"
+                  required
+                />
+              )}
+            </label>
+
+            <label>
+              <span>Forward Type</span>
+              <div className="tunnel-type-segmented" role="group" aria-label="Forward type">
+                {[
+                  { id: 'local', label: '-L Local' },
+                  { id: 'remote', label: '-R Remote' },
+                  { id: 'dynamic', label: '-D SOCKS5' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`tunnel-seg-btn ${type === opt.id ? 'active' : ''}`}
+                    onClick={() => setType(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <span className="detail-hint">
+                {type === 'local'
+                  ? 'Access a remote service port on your local machine.'
+                  : type === 'remote'
+                    ? 'Expose a local port on the remote SSH server.'
+                    : 'Create a local SOCKS5 proxy tunnel through the SSH host.'}
+              </span>
+            </label>
+
+            <div className="tunnel-form-row">
+              <label>
+                <span>Local host</span>
+                <input
+                  value={localHost}
+                  onChange={(e) => setLocalHost(e.target.value)}
+                  placeholder="127.0.0.1"
+                />
+              </label>
+              <label>
+                <span>Local port</span>
+                <input
+                  value={localPort}
+                  onChange={(e) => setLocalPort(e.target.value)}
+                  inputMode="numeric"
+                  placeholder="8080"
+                  required
+                />
+              </label>
+            </div>
+
+            {type !== 'dynamic' && (
+              <div className="tunnel-form-row">
+                <label>
+                  <span>Remote host</span>
+                  <input
+                    value={remoteHost}
+                    onChange={(e) => setRemoteHost(e.target.value)}
+                    placeholder="127.0.0.1"
+                  />
+                </label>
+                <label>
+                  <span>Remote port</span>
+                  <input
+                    value={remotePort}
+                    onChange={(e) => setRemotePort(e.target.value)}
+                    inputMode="numeric"
+                    placeholder="80"
+                    required
+                  />
+                </label>
+              </div>
+            )}
+
+            {type === 'local' && (
+              <label>
+                <span>Browser URL (optional)</span>
+                <input
+                  value={openUrl}
+                  onChange={(e) => setOpenUrl(e.target.value)}
+                  placeholder={`http://127.0.0.1:${localPort || '8080'}`}
+                />
+              </label>
+            )}
+
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={useTailscale}
+                onChange={(e) => setUseTailscale(e.target.checked)}
+              />
+              <span>Tunnel SSH connection via app-only Tailscale</span>
+            </label>
+
+            <div className="drawer-preview-box">
+              <div className="drawer-preview-label">SSH Command Preview</div>
+              <code className="allow-text-select">{cliPreview}</code>
+            </div>
+
+            <div className="side-form-actions">
+              <button
+                type="submit"
+                className="btn ghost side-form-save"
+                disabled={saving}
+              >
+                {saving && savingAction === 'save' ? 'Saving…' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="btn primary side-form-save"
+                disabled={saving}
+                onClick={handleSaveAndStart}
+              >
+                {saving && savingAction === 'start' ? 'Starting…' : 'Save & Start'}
+              </button>
+            </div>
+          </form>
         </div>
-      </form>
-    </Modal>
+      </div>
+    </aside>
   );
 }
 
-export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
-  const [modal, setModal] = useState(null); // null | { initial?: object }
+export function TunnelsView({
+  hosts = [],
+  tunnels = [],
+  setTunnels,
+  selectedId = null,
+  onOpenNew,
+  onOpenEdit,
+  onDeleted,
+  onRefresh,
+}) {
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all'); // 'all' | 'active' | 'local' | 'remote' | 'dynamic'
   const [busyId, setBusyId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [error, setError] = useState(null);
@@ -245,7 +427,7 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
   };
 
   const removeTunnel = async (t) => {
-    if (!confirm(`Delete port forward "${t.name}"?`)) return;
+    if (!confirm(`Delete port forward "${t.name || t.alias}"?`)) return;
     setError(null);
     try {
       const res = await fetch(`/api/tunnels/${encodeURIComponent(t.id)}`, {
@@ -256,6 +438,7 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       if (Array.isArray(data.tunnels)) setTunnels?.(data.tunnels);
+      onDeleted?.(t.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -263,7 +446,7 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
 
   const copyCli = async (t) => {
     try {
-      await navigator.clipboard.writeText(t.cliPreview || '');
+      await navigator.clipboard.writeText(t.cliPreview || buildCliPreview(t));
       setCopiedId(t.id);
       setTimeout(() => setCopiedId((cur) => (cur === t.id ? null : cur)), 1500);
     } catch {
@@ -271,25 +454,73 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
     }
   };
 
-  const activeCount = tunnels.filter(
-    (t) => t.status === 'active' || t.status === 'starting'
-  ).length;
+  const counts = useMemo(() => {
+    let active = 0;
+    let local = 0;
+    let remote = 0;
+    let dynamic = 0;
+    for (const t of tunnels) {
+      if (t.status === 'active' || t.status === 'starting') active += 1;
+      if (t.type === 'local') local += 1;
+      else if (t.type === 'remote') remote += 1;
+      else if (t.type === 'dynamic') dynamic += 1;
+    }
+    return { active, local, remote, dynamic };
+  }, [tunnels]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return tunnels.filter((t) => {
+      if (filter === 'active' && t.status !== 'active' && t.status !== 'starting') return false;
+      if (filter === 'local' && t.type !== 'local') return false;
+      if (filter === 'remote' && t.type !== 'remote') return false;
+      if (filter === 'dynamic' && t.type !== 'dynamic') return false;
+      if (!q) return true;
+      const hay = [
+        t.name,
+        t.alias,
+        t.type,
+        t.localHost,
+        String(t.localPort || ''),
+        t.remoteHost,
+        String(t.remotePort || ''),
+        t.openUrl,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [tunnels, filter, query]);
 
   return (
     <div className="hosts-view tunnels-view">
+      <div className="hosts-search-row">
+        <div className="hosts-search">
+          <LuSearch className="hosts-search-icon" size={16} aria-hidden="true" />
+          <input
+            type="search"
+            placeholder="Filter port forwards by name, SSH host, or port…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+
       <div className="hosts-toolbar">
         <div className="hosts-toolbar-left">
           <div className="view-heading">
             <LuArrowRightLeft size={16} aria-hidden="true" />
             <span>Port Forwards</span>
-            {activeCount > 0 ? (
-              <span className="status-pill ok">{activeCount} active</span>
+            <span className="sidebar-count">{tunnels.length}</span>
+            {counts.active > 0 ? (
+              <span className="status-pill ok">{counts.active} active</span>
             ) : null}
           </div>
           <button
             type="button"
             className="hosts-tool-btn primary"
-            onClick={() => setModal({ initial: null })}
+            onClick={() => onOpenNew?.()}
           >
             <LuPlus size={14} aria-hidden="true" /> New Tunnel
           </button>
@@ -301,17 +532,72 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
         </div>
       </div>
 
-      {error && <div className="form-error" style={{ margin: '0 24px 12px' }}>{error}</div>}
+      {tunnels.length > 0 && (
+        <div className="hosts-filter-pills" role="toolbar" aria-label="Filter port forwards">
+          <button
+            type="button"
+            className={`filter-pill ${filter === 'all' ? 'active' : ''}`}
+            onClick={() => setFilter('all')}
+          >
+            All ({tunnels.length})
+          </button>
+          {counts.active > 0 && (
+            <button
+              type="button"
+              className={`filter-pill env-dev ${filter === 'active' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'active' ? 'all' : 'active')}
+            >
+              Active ({counts.active})
+            </button>
+          )}
+          {counts.local > 0 && (
+            <button
+              type="button"
+              className={`filter-pill ${filter === 'local' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'local' ? 'all' : 'local')}
+            >
+              Local -L ({counts.local})
+            </button>
+          )}
+          {counts.remote > 0 && (
+            <button
+              type="button"
+              className={`filter-pill ${filter === 'remote' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'remote' ? 'all' : 'remote')}
+            >
+              Remote -R ({counts.remote})
+            </button>
+          )}
+          {counts.dynamic > 0 && (
+            <button
+              type="button"
+              className={`filter-pill ${filter === 'dynamic' ? 'active' : ''}`}
+              onClick={() => setFilter(filter === 'dynamic' ? 'all' : 'dynamic')}
+            >
+              SOCKS5 -D ({counts.dynamic})
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="form-error" style={{ margin: '0 24px 12px' }}>
+          {error}
+        </div>
+      )}
 
       <div className="tunnels-grid-wrap">
         {tunnels.length === 0 ? (
           <div className="hosts-empty">
             No saved port forwards yet — click <strong>New Tunnel</strong> to forward a remote database, dashboard, or SOCKS5 proxy.
           </div>
+        ) : filtered.length === 0 ? (
+          <div className="hosts-empty">No port forwards match your filter.</div>
         ) : (
           <div className="tunnels-grid">
-            {tunnels.map((t) => {
+            {filtered.map((t) => {
               const running = t.status === 'active' || t.status === 'starting';
+              const isSelected = selectedId === t.id;
               const browserUrl =
                 t.openUrl ||
                 (t.type === 'local'
@@ -320,9 +606,10 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
               return (
                 <div
                   key={t.id}
-                  className={`tunnel-card ${running ? 'active' : ''} ${
+                  className={`tunnel-card clickable ${running ? 'active' : ''} ${
                     t.status === 'error' ? 'error' : ''
-                  }`}
+                  } ${isSelected ? 'selected' : ''}`}
+                  onClick={() => onOpenEdit?.(t)}
                 >
                   <div className="tunnel-card-head">
                     <div className="tunnel-card-title-wrap">
@@ -330,9 +617,15 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                         className={`tunnel-dot ${t.status || 'stopped'}`}
                         title={t.status || 'stopped'}
                       />
-                      <span className="tunnel-card-name">{t.name}</span>
+                      <span className="tunnel-card-name" title={t.name || t.alias}>
+                        {t.name || `${t.alias}:${t.localPort}`}
+                      </span>
                       <span className={`tunnel-type-badge type-${t.type}`}>
-                        {t.type === 'local' ? '-L Local' : t.type === 'remote' ? '-R Remote' : '-D SOCKS5'}
+                        {t.type === 'local'
+                          ? '-L Local'
+                          : t.type === 'remote'
+                            ? '-R Remote'
+                            : '-D SOCKS5'}
                       </span>
                       {t.useTailscale ? (
                         <span className="tunnel-ts-badge" title="Via Tailscale">
@@ -344,7 +637,10 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                       type="button"
                       className={`btn btn-xs ${running ? 'danger' : 'primary'}`}
                       disabled={busyId === t.id}
-                      onClick={() => toggleTunnel(t)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleTunnel(t);
+                      }}
                     >
                       {running ? (
                         <>
@@ -359,7 +655,7 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                   </div>
 
                   <div className="tunnel-route-line">
-                    <code>
+                    <code className="allow-text-select">
                       {t.type === 'dynamic'
                         ? `socks5://${t.localHost}:${t.localPort}`
                         : t.type === 'remote'
@@ -377,7 +673,10 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                       Host: <strong>{t.alias}</strong>
                       {t.status === 'active' && t.pid ? ` · PID ${t.pid}` : ''}
                     </div>
-                    <div className="tunnel-card-actions">
+                    <div
+                      className="tunnel-card-actions"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {running && browserUrl ? (
                         <button
                           type="button"
@@ -394,13 +693,15 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                         onClick={() => copyCli(t)}
                         title="Copy ssh command"
                       >
-                        <LuCopy size={13} /> {copiedId === t.id ? 'Copied' : 'CLI'}
+                        {copiedId === t.id ? <LuCheck size={13} /> : <LuCopy size={13} />}
+                        {copiedId === t.id ? 'Copied' : 'CLI'}
                       </button>
                       <button
                         type="button"
                         className="btn-icon-text"
-                        onClick={() => setModal({ initial: t })}
+                        onClick={() => onOpenEdit?.(t)}
                         title="Edit tunnel"
+                        aria-label="Edit tunnel"
                       >
                         <LuPencil size={13} />
                       </button>
@@ -409,6 +710,7 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
                         className="btn-icon-text danger"
                         onClick={() => removeTunnel(t)}
                         title="Delete tunnel"
+                        aria-label="Delete tunnel"
                       >
                         <LuTrash2 size={13} />
                       </button>
@@ -420,15 +722,6 @@ export function TunnelsView({ hosts = [], tunnels, setTunnels, onRefresh }) {
           </div>
         )}
       </div>
-
-      {modal && (
-        <TunnelFormModal
-          initial={modal.initial}
-          hosts={hosts}
-          onSaved={(next) => setTunnels?.(next)}
-          onClose={() => setModal(null)}
-        />
-      )}
     </div>
   );
 }

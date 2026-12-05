@@ -28,8 +28,12 @@ import {
   SFTP_TRANSFER_EVENT,
   SftpView,
 } from './SftpView.jsx';
-import { TunnelsView, TUNNELS_UPDATE_EVENT } from './TunnelsView.jsx';
-import { KeysView } from './KeysView.jsx';
+import {
+  TunnelsView,
+  TunnelDetailPanel,
+  TUNNELS_UPDATE_EVENT,
+} from './TunnelsView.jsx';
+import { KeysView, KeyDetailPanel } from './KeysView.jsx';
 import { CommandPalette } from './CommandPalette.jsx';
 import { MultiRunModal } from './MultiRunModal.jsx';
 import { SnippetVarsModal } from './SnippetVarsModal.jsx';
@@ -123,6 +127,10 @@ export default function App() {
   const [historyDetail, setHistoryDetail] = useState(null);
   /** @type {[null | { mode: 'add' | 'edit' | 'duplicate', host?: object, sourceAlias?: string }, Function]} */
   const [hostDetail, setHostDetail] = useState(null);
+  /** @type {[null | { mode: 'add' | 'edit', tunnel?: object }, Function]} */
+  const [tunnelDetail, setTunnelDetail] = useState(null);
+  /** @type {[null | { mode: 'generate' | 'view', sshKey?: object }, Function]} */
+  const [keyDetail, setKeyDetail] = useState(null);
   const [sessionHostsOpen, setSessionHostsOpen] = useState(() =>
     readBool(SESSION_HOSTS_KEY, true)
   );
@@ -1713,6 +1721,8 @@ export default function App() {
       if (id !== 'snippets') setSnippetDetail(null);
       if (id !== 'history') setHistoryDetail(null);
       if (id !== 'hosts') setHostDetail(null);
+      if (id !== 'tunnels') setTunnelDetail(null);
+      if (id !== 'keys') setKeyDetail(null);
     },
     [openConfigEditor, openSftpTab]
   );
@@ -2108,9 +2118,55 @@ export default function App() {
                 hosts={hostsApi.hosts}
                 tunnels={tunnels}
                 setTunnels={setTunnels}
+                selectedId={
+                  tunnelDetail?.mode === 'edit' ? tunnelDetail.tunnel?.id : null
+                }
+                onOpenNew={() => {
+                  setHostDetail(null);
+                  setSnippetDetail(null);
+                  setKeyDetail(null);
+                  setTunnelDetail({ mode: 'add' });
+                }}
+                onOpenEdit={(tunnel) => {
+                  setHostDetail(null);
+                  setSnippetDetail(null);
+                  setKeyDetail(null);
+                  setTunnelDetail({ mode: 'edit', tunnel });
+                }}
+                onDeleted={(id) => {
+                  setTunnelDetail((cur) =>
+                    cur?.mode === 'edit' && cur.tunnel?.id === id ? null : cur
+                  );
+                }}
               />
             ) : navSection === 'keys' ? (
-              <KeysView hosts={hostsApi.hosts} />
+              <KeysView
+                selectedKeyId={
+                  keyDetail?.mode === 'view'
+                    ? keyDetail.sshKey?.id || keyDetail.sshKey?.name
+                    : null
+                }
+                onOpenGenerate={() => {
+                  setHostDetail(null);
+                  setSnippetDetail(null);
+                  setTunnelDetail(null);
+                  setKeyDetail({ mode: 'generate' });
+                }}
+                onSelectKey={(sshKey) => {
+                  setHostDetail(null);
+                  setSnippetDetail(null);
+                  setTunnelDetail(null);
+                  setKeyDetail({ mode: 'view', sshKey });
+                }}
+                onKeysSync={(list) => {
+                  setKeyDetail((cur) => {
+                    if (cur?.mode !== 'view' || !cur.sshKey) return cur;
+                    const curId = cur.sshKey.id || cur.sshKey.name;
+                    const updated = list.find((k) => (k.id || k.name) === curId);
+                    return updated ? { mode: 'view', sshKey: updated } : cur;
+                  });
+                }}
+              />
             ) : navSection === 'history' ? (
               <CommandHistoryView
                 selectedId={historyDetail?.id ?? null}
@@ -2370,6 +2426,73 @@ export default function App() {
                 } catch (err) {
                   alert(err instanceof Error ? err.message : String(err));
                 }
+              }}
+            />
+          )}
+
+        {mainView === 'hosts' &&
+          navSection === 'tunnels' &&
+          tunnelDetail &&
+          !hostDetail && (
+            <TunnelDetailPanel
+              key={
+                tunnelDetail.mode === 'edit'
+                  ? `edit-${tunnelDetail.tunnel?.id}`
+                  : 'add'
+              }
+              mode={tunnelDetail.mode === 'edit' ? 'edit' : 'add'}
+              initial={
+                tunnelDetail.mode === 'edit' ? tunnelDetail.tunnel : null
+              }
+              hosts={hostsApi.hosts}
+              onClose={() => setTunnelDetail(null)}
+              onSaved={(nextTunnels) => {
+                if (Array.isArray(nextTunnels)) setTunnels(nextTunnels);
+              }}
+              onDelete={async (tunnel) => {
+                if (!confirm(`Delete port forward "${tunnel.name || tunnel.alias}"?`)) {
+                  return;
+                }
+                try {
+                  const res = await fetch(
+                    `/api/tunnels/${encodeURIComponent(tunnel.id)}`,
+                    { method: 'DELETE' }
+                  );
+                  const data = await res.json();
+                  if (!res.ok || data.ok === false) {
+                    throw new Error(data.error || `HTTP ${res.status}`);
+                  }
+                  if (Array.isArray(data.tunnels)) setTunnels(data.tunnels);
+                  setTunnelDetail(null);
+                } catch (err) {
+                  alert(err instanceof Error ? err.message : String(err));
+                }
+              }}
+            />
+          )}
+
+        {mainView === 'hosts' &&
+          navSection === 'keys' &&
+          keyDetail &&
+          !hostDetail && (
+            <KeyDetailPanel
+              key={
+                keyDetail.mode === 'generate'
+                  ? 'generate'
+                  : `view-${keyDetail.sshKey?.id || keyDetail.sshKey?.name}`
+              }
+              mode={keyDetail.mode}
+              sshKey={keyDetail.mode === 'view' ? keyDetail.sshKey : null}
+              hosts={hostsApi.hosts}
+              onClose={() => setKeyDetail(null)}
+              onKeysUpdated={(nextKeys) => {
+                if (!Array.isArray(nextKeys)) return;
+                setKeyDetail((cur) => {
+                  if (cur?.mode !== 'view' || !cur.sshKey) return cur;
+                  const curId = cur.sshKey.id || cur.sshKey.name;
+                  const updated = nextKeys.find((k) => (k.id || k.name) === curId);
+                  return updated ? { mode: 'view', sshKey: updated } : cur;
+                });
               }}
             />
           )}
