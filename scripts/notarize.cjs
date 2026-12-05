@@ -3,10 +3,9 @@
  * Skips automatically when Apple credentials are not configured
  * (local unsigned builds / CI without secrets still work).
  *
- * Notarization often succeeds and then `stapler` fails with code 68 when
- * CloudKit drops the connection. @electron/notarize only retries that
- * immediately, so a short outage fails the whole release. Staple again
- * with a backoff; the ticket is already accepted.
+ * Includes resilient backoff retries for both:
+ * 1) Transient Apple notarytool submission/network/5xx failures
+ * 2) Transient CloudKit stapler Error 68 disconnects (staple-only retry)
  */
 const { spawnSync } = require('child_process');
 const path = require('path');
@@ -31,7 +30,19 @@ function stapleOnce(appPath) {
 }
 
 function isTransientStapleFailure(text) {
-  return /Failed to staple|staple and validate action failed|Error 68|network connection was lost|NSURLErrorDomain|CloudKit/i.test(
+  return /Failed to staple|staple and validate action failed|Error 68|CloudKit/i.test(
+    String(text || '')
+  );
+}
+
+function isTransientNotaryFailure(text) {
+  return /network connection was lost|NSURLErrorDomain|timed out|ECONNRESET|ETIMEDOUT|ENOTFOUND|HTTP status code:\s*5\d\d|service unavailable|internal server error|bad gateway|connection reset|socket hang up/i.test(
+    String(text || '')
+  );
+}
+
+function isAgreementError(text) {
+  return /HTTP status code:\s*403|agreement is missing or has expired/i.test(
     String(text || '')
   );
 }
@@ -46,7 +57,8 @@ async function stapleWithBackoff(appPath) {
       return;
     }
     last = result.output || `exit ${result.code}`;
-    const transient = isTransientStapleFailure(last);
+    const transient =
+      isTransientStapleFailure(last) || isTransientNotaryFailure(last);
     if (!transient || attempt === waits.length) {
       throw new Error(
         `Failed to staple your application with code: ${result.code}\n\n${last.slice(-2500)}`
@@ -91,21 +103,47 @@ exports.default = async function notarizing(context) {
 
   console.log(`Notarizing ${appPath}…`);
   const { notarize } = require('@electron/notarize');
-  try {
-    await notarize({
-      tool: 'notarytool',
-      appPath,
-      appleId,
-      appleIdPassword,
-      teamId,
-    });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (!isTransientStapleFailure(message)) throw err;
-    console.log(
-      'Notarization was accepted, but stapling lost the network. Retrying staple only…'
-    );
-    await stapleWithBackoff(appPath);
+  const submitWaits = [15000, 35000];
+
+  for (let attempt = 0; attempt <= submitWaits.length; attempt += 1) {
+    try {
+      await notarize({
+        tool: 'notarytool',
+        appPath,
+        appleId,
+        appleIdPassword,
+        teamId,
+      });
+      console.log('Notarization complete');
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+
+      if (isAgreementError(message)) {
+        throw new Error(
+          `Apple notarization rejected (HTTP 403): sign the updated Apple Developer Program License Agreement at https://developer.apple.com/account and re-run the workflow.\n\n${message}`
+        );
+      }
+
+      if (isTransientStapleFailure(message)) {
+        console.log(
+          'Notarization was accepted, but stapling lost the network. Retrying staple only…'
+        );
+        await stapleWithBackoff(appPath);
+        console.log('Notarization complete');
+        return;
+      }
+
+      if (isTransientNotaryFailure(message) && attempt < submitWaits.length) {
+        const wait = submitWaits[attempt];
+        console.log(
+          `Notarytool hit a transient network/Apple service error. Retrying submission in ${wait / 1000}s (${attempt + 1}/${submitWaits.length})…`
+        );
+        await sleep(wait);
+        continue;
+      }
+
+      throw err;
+    }
   }
-  console.log('Notarization complete');
 };
