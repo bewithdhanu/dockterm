@@ -35,13 +35,15 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-26
+            os: macos-15-intel
             electron_args: --mac --arm64
+            target_arch: arm64
             artifact: dockterm-mac-arm64
 
           - name: macOS x64
             os: macos-15-intel
             electron_args: --mac --x64
+            target_arch: x64
             artifact: dockterm-mac-x64
 
           - name: Linux x64
@@ -89,6 +91,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Prepare macOS arm64 native modules
+        if: runner.os == 'macOS' && matrix.target_arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Fetch official darwin-arm64 node-pty prebuild (fallback to arm64 cross-compile).
+          rm -rf node_modules/@homebridge/node-pty-prebuilt-multiarch/build
+          (
+            cd node_modules/@homebridge/node-pty-prebuilt-multiarch
+            "$GITHUB_WORKSPACE/node_modules/.bin/prebuild-install" \
+              --platform=darwin --arch=arm64 --force --verbose \
+              || npx --yes node-gyp rebuild --arch=arm64
+          )
+          # Remove Intel-compiled optional ssh2/cpu-features addons so the arm64 app only ships arm64 Mach-O binaries.
+          rm -rf node_modules/ssh2/lib/protocol/crypto/build
+          rm -rf node_modules/cpu-features/build
+          file node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node
+          file node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/spawn-helper
+          file node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node | grep -q 'arm64'
+          file node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/spawn-helper | grep -q 'arm64'
+
       - name: Exclude workspace from Windows Defender lock
         if: runner.os == 'Windows'
         shell: pwsh
@@ -129,6 +152,17 @@ jobs:
             exit 1
           fi
           echo "Verifying: ${app}"
+          expected_macho="x86_64"
+          if [[ "${{ matrix.target_arch }}" == "arm64" ]]; then
+            expected_macho="arm64"
+          fi
+          for bin in \
+            "${app}/Contents/MacOS/DockTerm" \
+            "${app}/Contents/Resources/app/node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/pty.node" \
+            "${app}/Contents/Resources/app/node_modules/@homebridge/node-pty-prebuilt-multiarch/build/Release/spawn-helper"; do
+            file "${bin}"
+            file "${bin}" | grep -q "${expected_macho}"
+          done
           codesign --verify --deep --strict --verbose=2 "${app}"
           codesign -dv --verbose=4 "${app}" 2>&1 | tee /tmp/codesign-dv.txt
           if grep -Eq 'Signature=adhoc|flags=.*\(adhoc\)|Developer ID Application' /tmp/codesign-dv.txt; then
