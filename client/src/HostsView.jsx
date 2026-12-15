@@ -6,6 +6,7 @@ import { TabContextMenu } from './TabContextMenu.jsx';
 import { nextCopyAlias } from './useSshHosts.js';
 import { MarqueeBox, useMarqueeSelect } from './useMarqueeSelect.jsx';
 import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
+import { openInExternalEditor, useInstalledEditors } from './externalEditors.js';
 
 function hostMeta(host) {
   const user = host.user ? `${host.user}@` : '';
@@ -47,6 +48,7 @@ export function HostsView({
   const [envFilter, setEnvFilter] = useState('');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const editors = useInstalledEditors();
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
   const gridWrapRef = useRef(null);
@@ -144,6 +146,14 @@ export function HostsView({
     }
     if (actionId === 'sftp-ts') {
       onOpenSftp?.(host, { useTailscale: true });
+      return;
+    }
+    if (actionId === 'open-cursor' || actionId === 'open-vscode') {
+      const editor = actionId === 'open-cursor' ? 'cursor' : 'vscode';
+      void openInExternalEditor({
+        editor,
+        alias: host.sshAlias || host.alias,
+      }).catch((err) => alert(err instanceof Error ? err.message : String(err)));
       return;
     }
     if (actionId === 'toggle-fav') {
@@ -498,6 +508,13 @@ export function HostsView({
           items={[
             { id: 'sftp', label: 'SFTP' },
             { id: 'sftp-ts', label: 'SFTP (Tailscale)' },
+            ...(editors.cursor || editors.vscode ? [{ separator: true }] : []),
+            ...(editors.cursor
+              ? [{ id: 'open-cursor', label: 'Open in Cursor (Remote-SSH)' }]
+              : []),
+            ...(editors.vscode
+              ? [{ id: 'open-vscode', label: 'Open in VS Code (Remote-SSH)' }]
+              : []),
             { separator: true },
             {
               id: 'toggle-fav',

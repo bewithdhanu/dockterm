@@ -42,6 +42,10 @@ import {
   ensureTailscaleConnected,
   useTailscaleStatus,
 } from './TailscaleIcon.jsx';
+import {
+  openInExternalEditor,
+  useInstalledEditors,
+} from './externalEditors.js';
 
 export const SFTP_TRANSFER_EVENT = 'dockterm:sftp-transfer';
 export const SFTP_LOCAL_EDITS_EVENT = 'dockterm:sftp-local-edits';
@@ -417,6 +421,7 @@ function SftpPane({
   const [selectedPaths, setSelectedPaths] = useState(() => new Set());
   const [lastClickedIdx, setLastClickedIdx] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const editors = useInstalledEditors();
   const [dragOver, setDragOver] = useState(false);
   const [dragFolderPath, setDragFolderPath] = useState(null);
 
@@ -890,6 +895,15 @@ function SftpPane({
         remoteCwd: targetCwd,
         useTailscale: Boolean(session.useTailscale),
       });
+    }
+    if (actionId === 'open-cursor' || actionId === 'open-vscode') {
+      const editor = actionId === 'open-cursor' ? 'cursor' : 'vscode';
+      const targetDir = entry?.isDirectory ? entry.path : pathRef.current;
+      void openInExternalEditor(
+        mode === 'remote' && session?.alias
+          ? { editor, alias: session.alias, remotePath: targetDir }
+          : { editor, localPath: targetDir }
+      ).catch((err) => setError(err instanceof Error ? err.message : String(err)));
     }
     if (actionId === 'rename' && entry) {
       setNameDialog({ kind: 'rename', target: entry, value: entry.name });
@@ -1504,6 +1518,12 @@ function SftpPane({
                         },
                       ]
                     : []),
+                  ...(editors.cursor
+                    ? [{ id: 'open-cursor', label: 'Open in Cursor Here' }]
+                    : []),
+                  ...(editors.vscode
+                    ? [{ id: 'open-vscode', label: 'Open in VS Code Here' }]
+                    : []),
                   ...(canTransferToOther
                     ? [
                         {
@@ -1522,6 +1542,13 @@ function SftpPane({
               : [
                   { id: 'mkdir', label: 'New folder' },
                   { id: 'file', label: 'New file' },
+                  ...(editors.cursor || editors.vscode ? [{ separator: true }] : []),
+                  ...(editors.cursor
+                    ? [{ id: 'open-cursor', label: 'Open in Cursor Here' }]
+                    : []),
+                  ...(editors.vscode
+                    ? [{ id: 'open-vscode', label: 'Open in VS Code Here' }]
+                    : []),
                   { separator: true },
                   { id: 'refresh', label: 'Refresh' },
                 ]

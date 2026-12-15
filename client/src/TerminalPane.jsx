@@ -16,6 +16,14 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { SearchAddon } from '@xterm/addon-search';
 import '@xterm/xterm/css/xterm.css';
 import { PasteGuardModal, evaluatePasteSafety } from './PasteGuardModal.jsx';
+import { TabContextMenu } from './TabContextMenu.jsx';
+import { openInExternalEditor, useInstalledEditors } from './externalEditors.js';
+import {
+  fireTerminalNotification,
+  loadTriggerConfig,
+  matchWatchTrigger,
+} from './terminalTriggers.js';
+import { endsWithShellPrompt } from './shellPrompt.js';
 import { MAX_SCROLLBACK_ROWS } from './sessionPersist.js';
 import {
   TERM_THEME_EVENT,
@@ -597,6 +605,11 @@ export function TerminalPane({
   const [logCopied, setLogCopied] = useState(false);
   const logCopiedTimerRef = useRef(null);
   const [reconnectBannerDismissed, setReconnectBannerDismissed] = useState(false);
+  const [termCtxMenu, setTermCtxMenu] = useState(null);
+  const editors = useInstalledEditors();
+  const triggerCooldownRef = useRef(new Map());
+  const lastCmdStartRef = useRef(0);
+  const cmdNotifyArmedRef = useRef(false);
 
   onTitleRef.current = onTitle;
   onCwdRef.current = onCwd;
@@ -931,6 +944,10 @@ export function TerminalPane({
     };
 
     const dataDisp = term.onData((data) => {
+      if (data === '\r' || data === '\n') {
+        lastCmdStartRef.current = Date.now();
+        cmdNotifyArmedRef.current = true;
+      }
       if (onSendInputRef.current) {
         onSendInputRef.current(id, data);
       } else {
@@ -1049,12 +1066,43 @@ export function TerminalPane({
         return;
       }
       term.write(data);
-      if (lineCharsTyped > 0 && stripAnsi(data).length > 0) {
+      const plainChunk = stripAnsi(data);
+      if (lineCharsTyped > 0 && plainChunk.length > 0) {
         lineSawEcho = true;
       }
       outTailRef.current = (outTailRef.current + data).slice(-6000);
       const fromPrompt = cwdFromShellBuffer(outTailRef.current);
       if (fromPrompt) reportCwd(fromPrompt);
+
+      // Smart Terminal Notifications: Watch Triggers + Long-Running Command Done
+      const isBg = !activeRef.current || (typeof document !== 'undefined' && document.hidden);
+      if (plainChunk.trim()) {
+        const hit = matchWatchTrigger(plainChunk, { isBackground: isBg });
+        if (hit) {
+          const now = Date.now();
+          const lastAt = triggerCooldownRef.current.get(hit.trigger.id) || 0;
+          if (now - lastAt > 10000) {
+            triggerCooldownRef.current.set(hit.trigger.id, now);
+            fireTerminalNotification({
+              title: `${sshHostRef.current || 'Terminal'} · ${hit.trigger.label}`,
+              body: plainChunk.trim().split(/\r?\n/)[0] || hit.match,
+              paneId: id,
+            });
+          }
+        }
+      }
+      if (cmdNotifyArmedRef.current && endsWithShellPrompt(outTailRef.current)) {
+        const elapsedSec = (Date.now() - lastCmdStartRef.current) / 1000;
+        const cfg = loadTriggerConfig();
+        cmdNotifyArmedRef.current = false;
+        if (cfg.enabled && cfg.notifyOnCommandDone && isBg && elapsedSec >= cfg.minCommandSeconds) {
+          fireTerminalNotification({
+            title: `${sshHostRef.current || 'Terminal'} · Command finished`,
+            body: `Completed in ${Math.round(elapsedSec)}s`,
+            paneId: id,
+          });
+        }
+      }
     };
 
     const unregister = registerHandlers(id, {
@@ -1567,6 +1615,14 @@ export function TerminalPane({
           ? ' is-connecting'
           : ''
       }${hostEnv ? ` term-env-${hostEnv}` : ''}`}
+      onContextMenu={(e) => {
+        if (e.target instanceof Element && e.target.closest('.ssh-connect-toast, .term-search-bar')) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setTermCtxMenu({ x: e.clientX, y: e.clientY });
+      }}
     >
       <div className="terminal-host" ref={containerRef} />
 
@@ -1982,6 +2038,67 @@ export function TerminalPane({
             </div>
           ) : null}
         </div>
+      )}
+      {termCtxMenu && (
+        <TabContextMenu
+          x={termCtxMenu.x}
+          y={termCtxMenu.y}
+          items={[
+            {
+              id: 'copy',
+              label: 'Copy',
+              disabled: !termRef.current?.hasSelection?.(),
+            },
+            { id: 'paste', label: 'Paste' },
+            { id: 'find', label: 'Find in Scrollback (⌘F)' },
+            { id: 'clear', label: 'Clear Terminal' },
+            ...(editors.cursor || editors.vscode ? [{ separator: true }] : []),
+            ...(editors.cursor
+              ? [
+                  {
+                    id: 'open-cursor',
+                    label: sshHost ? 'Open in Cursor Here (Remote-SSH)' : 'Open in Cursor Here',
+                  },
+                ]
+              : []),
+            ...(editors.vscode
+              ? [
+                  {
+                    id: 'open-vscode',
+                    label: sshHost ? 'Open in VS Code Here (Remote-SSH)' : 'Open in VS Code Here',
+                  },
+                ]
+              : []),
+          ]}
+          onAction={(actionId) => {
+            setTermCtxMenu(null);
+            const term = termRef.current;
+            if (actionId === 'copy' && term?.hasSelection?.()) {
+              void writeClipboard(term.getSelection());
+            } else if (actionId === 'paste') {
+              void readClipboard().then((txt) => {
+                if (!txt) return;
+                const safety = evaluatePasteSafety(txt, { isProd: hostEnvRef.current === 'prod' });
+                if (safety.shouldConfirm) setPasteGuard({ text: txt, safety });
+                else term?.paste(txt);
+              });
+            } else if (actionId === 'find') {
+              setSearchOpen(true);
+              setTimeout(() => searchInputRef.current?.focus(), 10);
+            } else if (actionId === 'clear') {
+              term?.clear();
+            } else if (actionId === 'open-cursor' || actionId === 'open-vscode') {
+              const editor = actionId === 'open-cursor' ? 'cursor' : 'vscode';
+              const curCwd = cwdRef.current || null;
+              void openInExternalEditor(
+                sshHost
+                  ? { editor, alias: sshHost, remotePath: curCwd }
+                  : { editor, localPath: curCwd || '/' }
+              ).catch((err) => alert(err instanceof Error ? err.message : String(err)));
+            }
+          }}
+          onClose={() => setTermCtxMenu(null)}
+        />
       )}
     </div>
   );

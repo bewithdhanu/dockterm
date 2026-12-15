@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  LuBell,
   LuCheck,
   LuCopy,
+  LuDownload,
   LuExternalLink,
   LuFileCode,
   LuGlobe,
@@ -10,6 +12,7 @@ import {
   LuMonitor,
   LuMoon,
   LuPalette,
+  LuPlus,
   LuRefreshCw,
   LuRotateCcw,
   LuSettings,
@@ -18,6 +21,11 @@ import {
   LuTerminal,
   LuTrash2,
 } from 'react-icons/lu';
+import {
+  fireTerminalNotification,
+  loadTriggerConfig,
+  saveTriggerConfig,
+} from './terminalTriggers.js';
 import {
   ACCENT_PRESETS,
   APP_THEME_EVENT,
@@ -711,6 +719,14 @@ function TerminalSafetySection({ osCacheCount = 0, onClearOsCache }) {
   const [multilineGuard, setMultilineGuard] = useState(() => isMultilineGuardEnabled());
   const [historyCount, setHistoryCount] = useState(() => loadCommandHistory().length);
   const [clearedMsg, setClearedMsg] = useState(null);
+  const [trigCfg, setTrigCfg] = useState(() => loadTriggerConfig());
+  const [newLabel, setNewLabel] = useState('');
+  const [newPattern, setNewPattern] = useState('');
+
+  const updateTrig = (next) => {
+    setTrigCfg(next);
+    saveTriggerConfig(next);
+  };
 
   useEffect(() => {
     const onHist = (e) => {
@@ -729,8 +745,190 @@ function TerminalSafetySection({ osCacheCount = 0, onClearOsCache }) {
     setTimeout(() => setClearedMsg((cur) => (cur === msg ? null : cur)), 2400);
   };
 
+  const addTrigger = (e) => {
+    e.preventDefault();
+    const pattern = newPattern.trim();
+    if (!pattern) return;
+    try {
+      // Validate regex
+      new RegExp(pattern, 'i');
+    } catch {
+      flashMsg('Invalid regular expression pattern.');
+      return;
+    }
+    const label = newLabel.trim() || pattern.slice(0, 28);
+    updateTrig({
+      ...trigCfg,
+      triggers: [
+        ...trigCfg.triggers,
+        {
+          id: `trig-${Date.now().toString(36)}`,
+          label,
+          pattern,
+          enabled: true,
+          backgroundOnly: true,
+        },
+      ],
+    });
+    setNewLabel('');
+    setNewPattern('');
+  };
+
   return (
     <div className="settings-section-stack">
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <h3>Smart Notifications &amp; Watch Triggers</h3>
+            <p>
+              Get desktop alerts when a long-running background command finishes or when terminal output matches a regex pattern.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-icon-text"
+            onClick={() =>
+              fireTerminalNotification({
+                title: 'DockTerm · Test Notification',
+                body: 'Smart terminal alerts are active and working.',
+              })
+            }
+          >
+            <LuBell size={12} /> Test Alert
+          </button>
+        </div>
+
+        <div className="settings-toggle-row">
+          <div>
+            <div className="settings-row-title">Enable terminal notifications</div>
+            <div className="settings-row-desc">
+              Clicking a notification brings DockTerm to focus and switches directly to that tab.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={trigCfg.enabled}
+            className={`ts-switch ${trigCfg.enabled ? 'on' : ''}`}
+            onClick={() => updateTrig({ ...trigCfg, enabled: !trigCfg.enabled })}
+          >
+            <span className="ts-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="settings-toggle-row">
+          <div>
+            <div className="settings-row-title">Notify when background commands complete</div>
+            <div className="settings-row-desc">
+              Alert when a command running for ≥ {trigCfg.minCommandSeconds}s returns to the shell prompt in a background tab.
+            </div>
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+            <select
+              className="fleet-interval-select"
+              value={trigCfg.minCommandSeconds}
+              onChange={(e) =>
+                updateTrig({ ...trigCfg, minCommandSeconds: Number(e.target.value) })
+              }
+              aria-label="Minimum seconds before notifying"
+            >
+              <option value={5}>≥ 5s</option>
+              <option value={10}>≥ 10s</option>
+              <option value={30}>≥ 30s</option>
+              <option value={60}>≥ 60s</option>
+            </select>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={trigCfg.notifyOnCommandDone}
+              className={`ts-switch ${trigCfg.notifyOnCommandDone ? 'on' : ''}`}
+              onClick={() =>
+                updateTrig({
+                  ...trigCfg,
+                  notifyOnCommandDone: !trigCfg.notifyOnCommandDone,
+                })
+              }
+            >
+              <span className="ts-switch-thumb" />
+            </button>
+          </div>
+        </div>
+
+        <div className="settings-triggers-list">
+          {trigCfg.triggers.map((t) => (
+            <div key={t.id} className="settings-trigger-row">
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="settings-row-title">{t.label}</div>
+                <code className="settings-trigger-regex">{t.pattern}</code>
+              </div>
+              <button
+                type="button"
+                className={`filter-pill ${t.backgroundOnly ? 'active' : ''}`}
+                onClick={() =>
+                  updateTrig({
+                    ...trigCfg,
+                    triggers: trigCfg.triggers.map((item) =>
+                      item.id === t.id
+                        ? { ...item, backgroundOnly: !item.backgroundOnly }
+                        : item
+                    ),
+                  })
+                }
+                title="Toggle whether trigger fires only in background tabs or always"
+              >
+                {t.backgroundOnly ? 'Background only' : 'Always'}
+              </button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={t.enabled}
+                className={`ts-switch ${t.enabled ? 'on' : ''}`}
+                onClick={() =>
+                  updateTrig({
+                    ...trigCfg,
+                    triggers: trigCfg.triggers.map((item) =>
+                      item.id === t.id ? { ...item, enabled: !item.enabled } : item
+                    ),
+                  })
+                }
+              >
+                <span className="ts-switch-thumb" />
+              </button>
+              <button
+                type="button"
+                className="btn-icon-text danger"
+                onClick={() =>
+                  updateTrig({
+                    ...trigCfg,
+                    triggers: trigCfg.triggers.filter((item) => item.id !== t.id),
+                  })
+                }
+                title="Remove trigger"
+              >
+                <LuTrash2 size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+
+        <form className="settings-add-trigger-form" onSubmit={addTrigger}>
+          <input
+            value={newLabel}
+            onChange={(e) => setNewLabel(e.target.value)}
+            placeholder="Trigger name (e.g. Deploy ready)"
+          />
+          <input
+            value={newPattern}
+            onChange={(e) => setNewPattern(e.target.value)}
+            placeholder="Regex pattern (e.g. Ready on port|ERROR)"
+            required
+          />
+          <button type="submit" className="btn primary">
+            <LuPlus size={13} /> Add
+          </button>
+        </form>
+      </div>
+
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
@@ -826,9 +1024,63 @@ function TerminalSafetySection({ osCacheCount = 0, onClearOsCache }) {
   );
 }
 
-function SshAboutSection({ configPath, onOpenConfig, onOpenKeys }) {
+function SshAboutSection({ configPath, updateInfo, onCheckUpdates, checkingUpdates, onOpenConfig, onOpenKeys }) {
   return (
     <div className="settings-section-stack">
+      <div className="settings-card">
+        <div className="settings-card-head">
+          <div>
+            <h3>
+              DockTerm Updates{' '}
+              {updateInfo?.currentVersion ? (
+                <span className="ts-badge">v{updateInfo.currentVersion}</span>
+              ) : null}
+            </h3>
+            <p>Check GitHub Releases for newer desktop builds and view release notes.</p>
+          </div>
+          <button
+            type="button"
+            className="btn-icon-text primary"
+            disabled={checkingUpdates}
+            onClick={() => onCheckUpdates?.(true)}
+          >
+            <LuRefreshCw size={12} className={checkingUpdates ? 'ts-spin' : ''} />
+            {checkingUpdates ? 'Checking…' : 'Check for Updates'}
+          </button>
+        </div>
+
+        {updateInfo?.error ? (
+          <div className="ts-notice error">{updateInfo.error}</div>
+        ) : updateInfo?.updateAvailable ? (
+          <div className="settings-update-box available">
+            <div className="settings-update-head">
+              <div>
+                <strong>Update available: v{updateInfo.latestVersion}</strong>
+                <div className="settings-row-desc">
+                  You are running v{updateInfo.currentVersion}.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => openExternalUrl(updateInfo.releaseUrl)}
+              >
+                <LuDownload size={13} /> Download Release
+              </button>
+            </div>
+            {updateInfo.notes ? (
+              <pre className="key-code-block key-pub-block allow-text-select">
+                {updateInfo.notes}
+              </pre>
+            ) : null}
+          </div>
+        ) : updateInfo?.ok ? (
+          <div className="form-success">
+            You&apos;re up to date — DockTerm v{updateInfo.currentVersion} is the latest release.
+          </div>
+        ) : null}
+      </div>
+
       <div className="settings-card">
         <div className="settings-card-head">
           <div>
@@ -904,6 +1156,9 @@ export function SettingsView({
   initialSection = 'appearance',
   configPath = '~/.ssh/config',
   osCacheCount = 0,
+  updateInfo = null,
+  checkingUpdates = false,
+  onCheckUpdates,
   onClearOsCache,
   onOpenConfig,
   onOpenKeys,
@@ -966,6 +1221,9 @@ export function SettingsView({
           ) : (
             <SshAboutSection
               configPath={configPath}
+              updateInfo={updateInfo}
+              checkingUpdates={checkingUpdates}
+              onCheckUpdates={onCheckUpdates}
               onOpenConfig={onOpenConfig}
               onOpenKeys={onOpenKeys}
             />

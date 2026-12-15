@@ -8698,3 +8698,348 @@ body.split-dragging-row * {
   background: var(--panel);
   color: var(--muted);
 }
+
+.chrome-panel-toggle {
+  position: relative;
+}
+
+.chrome-update-dot,
+.nav-rail-update-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ok, #22c55e);
+  border: 1.5px solid var(--panel);
+}
+
+.nav-rail-update-dot {
+  top: -3px;
+  right: -5px;
+}
+
+/* Watch Triggers & Update Checker in Settings */
+.settings-triggers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-trigger-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+}
+
+.settings-trigger-regex {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-add-trigger-form {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr auto;
+  gap: 8px;
+}
+
+.settings-add-trigger-form input {
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.settings-add-trigger-form input:focus {
+  border-color: var(--accent);
+}
+
+.settings-update-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
+}
+
+.settings-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Fleet Health Dashboard */
+.fleet-interval-select {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.fleet-ts-check {
+  padding: 5px 10px !important;
+  font-size: 12px !important;
+}
+
+.fleet-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 24px 12px;
+  flex-shrink: 0;
+}
+
+.fleet-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.fleet-kpi span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.fleet-kpi strong {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.fleet-kpi.ok strong { color: #4ade80; }
+.fleet-kpi.warn strong { color: #fbbf24; }
+.fleet-kpi.danger strong { color: #f87171; }
+
+.fleet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  gap: 12px;
+}
+
+.fleet-card .tunnel-card-foot {
+  flex-wrap: wrap;
+}
+
+.fleet-card.online {
+  border-color: color-mix(in srgb, #22c55e 35%, var(--border));
+}
+
+.fleet-latency {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.fleet-submeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.fleet-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fleet-meter-row {
+  display: grid;
+  grid-template-columns: 46px 1fr 105px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.fleet-meter-label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.fleet-meter-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.fleet-meter-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+
+.fleet-meter-fill.ok { background: #22c55e; }
+.fleet-meter-fill.warn { background: #f59e0b; }
+.fleet-meter-fill.danger { background: #ef4444; }
+
+.fleet-meter-val {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fleet-idle-hint {
+  font-size: 12px;
+  color: var(--muted);
+  padding: 8px 0;
+}
+
+/* Live Multi-Host Log Streamer */
+.logs-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.logs-controls-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 24px 12px;
+  flex-shrink: 0;
+}
+
+.logs-source-row,
+.logs-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logs-target-input,
+.logs-filter-input {
+  flex: 1;
+  min-width: 220px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.logs-target-input:focus,
+.logs-filter-input:focus {
+  border-color: var(--accent);
+}
+
+.logs-hosts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 74px;
+  overflow-y: auto;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.logs-level-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.logs-stream-panel {
+  flex: 1;
+  min-height: 0;
+  margin: 0 24px 20px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.log-line-row {
+  display: grid;
+  grid-template-columns: 62px 130px 1fr;
+  gap: 10px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.log-line-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.log-line-row.level-error {
+  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+}
+
+.log-line-row.level-warn {
+  background: rgba(245, 158, 11, 0.09);
+  color: #fde68a;
+}
+
+.log-line-time {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.log-line-host {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-line-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.hosts-tool-btn.danger-btn {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+}

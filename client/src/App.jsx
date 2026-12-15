@@ -35,6 +35,10 @@ import {
 } from './TunnelsView.jsx';
 import { KeysView, KeyDetailPanel } from './KeysView.jsx';
 import { SettingsView } from './SettingsView.jsx';
+import { FleetView } from './FleetView.jsx';
+import { LogStreamerView, LOG_STREAM_EVENT } from './LogStreamerView.jsx';
+import { ContainersView } from './ContainersView.jsx';
+import { FOCUS_TAB_EVENT } from './terminalTriggers.js';
 import { CommandPalette } from './CommandPalette.jsx';
 import { MultiRunModal } from './MultiRunModal.jsx';
 import { SnippetVarsModal } from './SnippetVarsModal.jsx';
@@ -66,6 +70,9 @@ function readNavSection() {
     v === 'history' ||
     v === 'tunnels' ||
     v === 'keys' ||
+    v === 'fleet' ||
+    v === 'logs' ||
+    v === 'containers' ||
     v === 'settings'
   ) {
     return v;
@@ -124,6 +131,9 @@ export default function App() {
   const [mainView, setMainView] = useState('hosts'); // hosts | session
   const [navSection, setNavSection] = useState(readNavSection);
   const [settingsSection, setSettingsSection] = useState('appearance');
+  const [logInitialAliases, setLogInitialAliases] = useState([]);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
   /** @type {[null | { mode: 'add' | 'edit' | 'duplicate', snippet?: object }, Function]} */
   const [snippetDetail, setSnippetDetail] = useState(null);
   /** @type {[null | object, Function]} */
@@ -152,6 +162,44 @@ export default function App() {
   const hostOs = useHostOs();
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
+
+  const checkUpdates = useCallback(async (force = false) => {
+    setCheckingUpdates(true);
+    try {
+      const res = await fetch(`/api/updates/check${force ? '?force=1' : ''}`);
+      const data = await res.json().catch(() => ({}));
+      setUpdateInfo(data);
+    } catch (err) {
+      setUpdateInfo((prev) => ({
+        ...(prev || {}),
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      }));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Quietly fetch current version & check for updates once on boot
+    void checkUpdates(false);
+    const onFocusPane = (e) => {
+      const paneId = e?.detail?.paneId;
+      if (!paneId) return;
+      const owner = tabsRef.current.find(
+        (t) => t.kind === 'terminal' && t.panes?.some((p) => p.id === paneId)
+      );
+      if (owner) {
+        setActiveId(owner.id);
+        setMainView('session');
+        setTabs((prev) =>
+          prev.map((t) => (t.id === owner.id ? { ...t, focusedPaneId: paneId } : t))
+        );
+      }
+    };
+    window.addEventListener(FOCUS_TAB_EVENT, onFocusPane);
+    return () => window.removeEventListener(FOCUS_TAB_EVENT, onFocusPane);
+  }, [checkUpdates]);
 
   // Keep tunnels & snippets loaded for Command Palette & NavRail badge
   useEffect(() => {
@@ -825,6 +873,21 @@ export default function App() {
           }
           return;
         }
+
+        if (
+          msg.type === 'log-line' ||
+          msg.type === 'log-stream-started' ||
+          msg.type === 'log-stream-stopped' ||
+          msg.type === 'log-stream-error' ||
+          msg.type === 'log-host-status'
+        ) {
+          try {
+            window.dispatchEvent(new CustomEvent(LOG_STREAM_EVENT, { detail: msg }));
+          } catch {
+            /* ignore */
+          }
+          return;
+        }
       };
     };
 
@@ -860,6 +923,7 @@ export default function App() {
           ssh: opts.ssh || undefined,
           cwd: opts.cwd || undefined,
           remoteCwd: opts.ssh ? opts.remoteCwd || opts.cwd || undefined : undefined,
+          containerExec: opts.containerExec || undefined,
           useTailscale,
         }
       );
@@ -1735,6 +1799,9 @@ export default function App() {
         id === 'history' ||
         id === 'tunnels' ||
         id === 'keys' ||
+        id === 'fleet' ||
+        id === 'logs' ||
+        id === 'containers' ||
         id === 'settings'
       ) {
         localStorage.setItem(NAV_KEY, id);
@@ -1896,11 +1963,16 @@ export default function App() {
                   ? 'active'
                   : ''
               }`}
-              title="Settings (⌘,)"
+              title={
+                updateInfo?.updateAvailable
+                  ? `Settings · Update available: v${updateInfo.latestVersion} (⌘,)`
+                  : 'Settings (⌘,)'
+              }
               aria-label="Open Settings"
-              onClick={() => openSettings('appearance')}
+              onClick={() => openSettings(updateInfo?.updateAvailable ? 'ssh' : 'appearance')}
             >
               <LuSettings size={15} aria-hidden="true" />
+              {updateInfo?.updateAvailable ? <span className="chrome-update-dot" /> : null}
             </button>
             {mainView === 'session' ? (
               <div
@@ -2139,6 +2211,9 @@ export default function App() {
               navSection === 'history' ||
               navSection === 'tunnels' ||
               navSection === 'keys' ||
+              navSection === 'fleet' ||
+              navSection === 'logs' ||
+              navSection === 'containers' ||
               navSection === 'settings'
                 ? navSection
                 : 'hosts'
@@ -2148,6 +2223,7 @@ export default function App() {
                 (t) => t.status === 'active' || t.status === 'starting'
               ).length
             }
+            updateAvailable={Boolean(updateInfo?.updateAvailable)}
             onSelect={selectNav}
           />
         ) : sessionHostsOpen ? (
@@ -2262,11 +2338,42 @@ export default function App() {
                   });
                 }}
               />
+            ) : navSection === 'fleet' ? (
+              <FleetView
+                hosts={hostsApi.hosts}
+                hostMeta={hostsApi.hostMeta}
+                onConnectHost={connectSsh}
+                onOpenSftpHost={openSftpForHost}
+                onOpenLogsForHost={(alias) => {
+                  setLogInitialAliases([alias]);
+                  selectNav('logs');
+                }}
+              />
+            ) : navSection === 'logs' ? (
+              <LogStreamerView
+                hosts={hostsApi.hosts}
+                initialAliases={logInitialAliases}
+                send={send}
+                connected={connected}
+              />
+            ) : navSection === 'containers' ? (
+              <ContainersView
+                onAttachContainer={(spec) => {
+                  const title =
+                    spec.kind === 'kubectl'
+                      ? `k8s:${spec.pod}`
+                      : `docker:${spec.name || spec.target}`;
+                  void addTab({ title, containerExec: spec });
+                }}
+              />
             ) : navSection === 'settings' ? (
               <SettingsView
                 initialSection={settingsSection}
                 configPath={hostsApi.configPath || '~/.ssh/config'}
                 osCacheCount={Object.keys(hostOs.osByAlias || {}).length}
+                updateInfo={updateInfo}
+                checkingUpdates={checkingUpdates}
+                onCheckUpdates={checkUpdates}
                 onClearOsCache={() => hostOs.clearAll?.()}
                 onOpenConfig={openConfigAndShow}
                 onOpenKeys={() => selectNav('keys')}
@@ -2689,6 +2796,12 @@ export default function App() {
             openSftpTab();
           } else if (actionId === 'nav-tunnels') {
             selectNav('tunnels');
+          } else if (actionId === 'nav-fleet') {
+            selectNav('fleet');
+          } else if (actionId === 'nav-logs') {
+            selectNav('logs');
+          } else if (actionId === 'nav-containers') {
+            selectNav('containers');
           } else if (actionId === 'nav-keys') {
             selectNav('keys');
           } else if (actionId === 'nav-hosts') {

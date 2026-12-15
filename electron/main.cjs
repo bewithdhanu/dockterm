@@ -201,77 +201,23 @@ function resolveIcon() {
   return undefined;
 }
 
-function bundledNodePath() {
-  const name = process.platform === 'win32' ? 'node.exe' : 'node';
-  return path.join(appRoot(), 'runtime', name);
-}
-
 function resolveNodeBinary() {
   // 1) Explicit override (debug only)
   if (process.env.DOCKTERM_NODE && fs.existsSync(process.env.DOCKTERM_NODE)) {
-    return process.env.DOCKTERM_NODE;
+    return { bin: process.env.DOCKTERM_NODE, runAsNode: false };
   }
 
-  // 2) Bundled official Node shipped inside the .app (isolated from system Node)
-  const bundled = bundledNodePath();
-  if (fs.existsSync(bundled)) {
-    return bundled;
+  // 2) Electron's embedded Node.js runtime (saves ~107 MB vs bundling a second node binary).
+  // @homebridge/node-pty-prebuilt-multiarch uses N-API so it works across Node ABIs.
+  if (process.execPath && fs.existsSync(process.execPath)) {
+    return { bin: process.execPath, runAsNode: true };
   }
 
-  // 3) Dev / unpackaged fallback — system Node 20–22
-  const candidates = [
-    '/opt/homebrew/opt/node@22/bin/node',
-    '/usr/local/opt/node@22/bin/node',
-    '/opt/homebrew/bin/node',
-    '/usr/local/bin/node',
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      if (candidate && fs.existsSync(candidate)) return candidate;
-    } catch {
-      /* ignore */
-    }
-  }
-
-  try {
-    const which = execFileSync('which', ['node'], {
-      encoding: 'utf8',
-      env: process.env,
-    })
-      .trim()
-      .split('\n')[0];
-    if (which && fs.existsSync(which)) return which;
-  } catch {
-    /* ignore */
-  }
-
-  throw new Error(
-    'DockTerm runtime Node is missing from the app bundle.\n\nReinstall DockTerm, or for development run: npm run runtime:node'
-  );
+  throw new Error('DockTerm Electron runtime binary not found.');
 }
 
-/** Prefer bundled Node immediately; only retry when falling back to system paths. */
-async function resolveNodeBinaryReady(timeoutMs = 30000) {
-  const bundled = bundledNodePath();
-  if (
-    (process.env.DOCKTERM_NODE && fs.existsSync(process.env.DOCKTERM_NODE)) ||
-    fs.existsSync(bundled)
-  ) {
-    return resolveNodeBinary();
-  }
-
-  const started = Date.now();
-  let lastErr = null;
-  while (Date.now() - started < timeoutMs) {
-    try {
-      return resolveNodeBinary();
-    } catch (err) {
-      lastErr = err;
-      await sleep(500);
-    }
-  }
-  throw lastErr || new Error('Node.js not found');
+async function resolveNodeBinaryReady() {
+  return resolveNodeBinary();
 }
 
 function probeServer(port, timeoutMs = 800) {
@@ -403,14 +349,12 @@ function killServerProc() {
 
 function startBackend(timeoutMs = SERVER_BOOT_MS) {
   return (async () => {
-    const nodeBin = await resolveNodeBinaryReady(
-      Math.min(timeoutMs, wasOpenedAtLogin() ? 45000 : 15000)
-    );
+    const { bin: nodeBin, runAsNode } = await resolveNodeBinaryReady();
     const serverEntry = path.join(appRoot(), 'server', 'index.js');
     const port = PREFERRED_PORT;
     ensureLogSink();
 
-    logLine(`Starting backend with ${nodeBin} (timeout ${timeoutMs}ms)`);
+    logLine(`Starting backend with ${nodeBin} (runAsNode=${runAsNode}, timeout ${timeoutMs}ms)`);
     logLine(`server entry: ${serverEntry}`);
 
     if (!fs.existsSync(serverEntry)) {
@@ -430,25 +374,26 @@ function startBackend(timeoutMs = SERVER_BOOT_MS) {
 
     killServerProc();
 
-    const runtimeBinDir = path.dirname(nodeBin);
     const vaultKey = getOrCreateVaultKey();
+    const childEnv = {
+      ...process.env,
+      NODE_ENV: 'production',
+      DOCKTERM_ROOT: appRoot(),
+      DOCKTERM_AUTH_TOKEN: SERVER_AUTH_TOKEN,
+      DOCKTERM_TAILSCALE_DIR: path.join(app.getPath('userData'), 'tailscale'),
+      ...(vaultKey ? { DOCKTERM_VAULT_KEY: vaultKey } : {}),
+      HOST: '127.0.0.1',
+      PORT: String(port),
+    };
+    if (runAsNode) {
+      childEnv.ELECTRON_RUN_AS_NODE = '1';
+    } else {
+      delete childEnv.ELECTRON_RUN_AS_NODE;
+    }
+
     serverProc = spawn(nodeBin, [serverEntry], {
       cwd: appRoot(),
-      env: {
-        ...process.env,
-        NODE_ENV: 'production',
-        DOCKTERM_ROOT: appRoot(),
-        DOCKTERM_AUTH_TOKEN: SERVER_AUTH_TOKEN,
-        DOCKTERM_TAILSCALE_DIR: path.join(app.getPath('userData'), 'tailscale'),
-        ...(vaultKey ? { DOCKTERM_VAULT_KEY: vaultKey } : {}),
-        HOST: '127.0.0.1',
-        PORT: String(port),
-        ELECTRON_RUN_AS_NODE: undefined,
-        // Prefer bundled runtime on PATH so any nested node lookups stay isolated.
-        PATH: [runtimeBinDir, '/usr/bin', '/bin', process.env.PATH || ''].join(
-          path.delimiter
-        ),
-      },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

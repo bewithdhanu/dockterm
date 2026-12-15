@@ -1,10 +1,13 @@
 import {
+  LuActivity,
   LuArrowRightLeft,
+  LuBox,
   LuCode,
   LuFileCode,
   LuFolderSync,
   LuHistory,
   LuKeyRound,
+  LuScrollText,
   LuServer,
   LuSettings,
 } from 'react-icons/lu';
@@ -19,6 +22,21 @@ const PRIMARY_ITEMS = [
     id: 'sftp',
     label: 'SFTP',
     icon: <LuFolderSync size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'fleet',
+    label: 'Fleet',
+    icon: <LuActivity size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'logs',
+    label: 'Logs',
+    icon: <LuScrollText size={18} aria-hidden="true" />,
+  },
+  {
+    id: 'containers',
+    label: 'Containers',
+    icon: <LuBox size={18} aria-hidden="true" />,
   },
   {
     id: 'tunnels',
@@ -47,7 +65,7 @@ const PRIMARY_ITEMS = [
   },
 ];
 
-export function NavRail({ active, onSelect, activeTunnelCount = 0 }) {
+export function NavRail({ active, onSelect, activeTunnelCount = 0, updateAvailable = false }) {
   return (
     <nav className="nav-rail" aria-label="Main">
       <div className="nav-rail-primary">
@@ -75,10 +93,11 @@ export function NavRail({ active, onSelect, activeTunnelCount = 0 }) {
           type="button"
           className={`nav-rail-item ${active === 'settings' ? 'active' : ''}`}
           onClick={() => onSelect?.('settings')}
-          title="Settings (⌘,)"
+          title={updateAvailable ? 'Settings (Update available!)' : 'Settings (⌘,)'}
         >
           <span className="nav-rail-icon">
             <LuSettings size={18} aria-hidden="true" />
+            {updateAvailable ? <span className="nav-rail-update-dot" /> : null}
           </span>
           <span className="nav-rail-label">Settings</span>
         </button>

@@ -91,6 +91,17 @@ import {
   systemdServiceAction,
   systemdServiceLogs,
 } from './remoteOps.js';
+import { probeFleetHosts } from './fleetHealth.js';
+import { createLogStreamManager } from './logStreamer.js';
+import {
+  listLocalContainersAndPods,
+  buildContainerExecSpec,
+} from './localContainers.js';
+import {
+  detectInstalledEditors,
+  openInExternalEditor,
+} from './editorLauncher.js';
+import { checkForUpdates, getAppVersion } from './updateCheck.js';
 import { runMultiHostCommand } from './multiExec.js';
 import { diffSftpDirectories } from './sftpDiff.js';
 import {
@@ -529,6 +540,48 @@ app.post('/api/ops/multi-exec', async (req, res) => {
   }
 });
 
+// Fleet Health Dashboard, Local Docker/K8s Quick-Attach, External Editors (Cursor / VS Code), and Updates
+app.post('/api/fleet/probe', async (req, res) => {
+  try {
+    const result = await probeFleetHosts(req.body || {});
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.get('/api/containers', async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await listLocalContainersAndPods()) });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.get('/api/editors', (_req, res) => {
+  res.json({ ok: true, ...detectInstalledEditors() });
+});
+app.post('/api/open-editor', (req, res) => {
+  try {
+    res.json(openInExternalEditor(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.get('/api/version', (_req, res) => {
+  res.json({ ok: true, version: getAppVersion() });
+});
+app.get('/api/updates/check', async (req, res) => {
+  try {
+    const force = req.query.force === '1' || req.query.force === 'true';
+    res.json(await checkForUpdates({ force }));
+  } catch (err) {
+    res.status(502).json({
+      ok: false,
+      currentVersion: getAppVersion(),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+});
+
 app.post('/api/pick-identity-file', async (_req, res) => {
   try {
     const filePath = await pickIdentityFileNative();
@@ -868,7 +921,7 @@ function byteLen(data) {
 }
 
 function ptyEnv({ useTailscale = false } = {}) {
-  return {
+  const env = {
     ...process.env,
     ...getTailscalePtyEnv({ useTailscale }),
     TERM: 'xterm-256color',
@@ -878,6 +931,9 @@ function ptyEnv({ useTailscale = false } = {}) {
     // pyenv init can wait on a shim lock; fail fast instead of hanging the PTY.
     PYENV_REHASH_TIMEOUT: process.env.PYENV_REHASH_TIMEOUT || '0',
   };
+  // Never leak Electron's headless Node flag into user interactive shells.
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
 }
 
 /**
@@ -1185,6 +1241,7 @@ wss.on('connection', (ws) => {
       ws.send(JSON.stringify(msg));
     }
   };
+  const logStreams = createLogStreamManager(send);
 
   ws.on('message', async (raw) => {
     let msg;
@@ -1228,7 +1285,22 @@ wss.on('connection', (ws) => {
 
         let term;
         try {
-          if (ssh) {
+          if (msg.containerExec) {
+            const spec = buildContainerExecSpec(msg.containerExec);
+            term = pty.spawn(spec.bin, spec.args, {
+              name: 'xterm-256color',
+              cols,
+              rows,
+              cwd: os.homedir(),
+              env: ptyEnv({ useTailscale: false }),
+            });
+            term.__shellPath = spec.bin;
+            term.__kind = 'container';
+            term.__sshHost = null;
+            term.__cwd = null;
+            term.__useTailscale = false;
+            if (!msg.title) msg.title = spec.title;
+          } else if (ssh) {
             term = createSshPty(ssh, cols, rows, {
               remoteCwd,
               useTailscale: sessionUseTailscale,
@@ -1543,6 +1615,24 @@ wss.on('connection', (ws) => {
         break;
       }
 
+      case 'log-stream-start': {
+        try {
+          logStreams.start(msg);
+        } catch (err) {
+          send({
+            type: 'log-stream-error',
+            streamId: msg.streamId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        break;
+      }
+
+      case 'log-stream-stop': {
+        logStreams.stop(msg.streamId);
+        break;
+      }
+
       case 'title': {
         break;
       }
@@ -1553,6 +1643,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
+    logStreams.stopAll();
     for (const [id, term] of tabs) {
       releasePtyExtras(term);
       try {

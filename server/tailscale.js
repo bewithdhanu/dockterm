@@ -738,12 +738,17 @@ export function getTailscaleSshProxyArgs({ useTailscale = false } = {}) {
   if (!useTailscale) return [];
   if (!isTailscaleRoutingActive()) {
     throw new Error(
-      'Tailscale is not connected. Turn on and sign in to Tailscale in the top bar first.'
+      'Tailscale is not connected. Turn on and sign in to Tailscale in Settings → Tailscale first.'
     );
   }
-  const cmd = `${quoteForProxyCommand(process.execPath)} ${quoteForProxyCommand(
+  // Ensure OpenSSH invokes Electron's embedded Node in headless Node mode.
+  const baseCmd = `${quoteForProxyCommand(process.execPath)} ${quoteForProxyCommand(
     SOCKS_PROXY_SCRIPT
   )} ${socksPort} %h %p`;
+  const cmd =
+    process.platform === 'win32'
+      ? `cmd /c "set ELECTRON_RUN_AS_NODE=1&& ${baseCmd}"`
+      : `env ELECTRON_RUN_AS_NODE=1 ${baseCmd}`;
   return ['-o', `ProxyCommand=${cmd}`];
 }
 

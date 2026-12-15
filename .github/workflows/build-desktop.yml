@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - name: macOS arm64
-            os: macos-15
+            os: macos-latest
             electron_args: --mac --arm64
             artifact: dockterm-mac-arm64
 
@@ -95,7 +95,7 @@ jobs:
         run: |
           try { Add-MpPreference -ExclusionPath "${{ github.workspace }}" } catch { Write-Host "Defender exclusion skipped" }
 
-      - name: Build renderer + bundle Node runtime + package
+      - name: Build renderer & package desktop app
         shell: bash
         env:
           # Empty GitHub secrets become "" — unset them so osx-sign can ad-hoc sign.
@@ -115,16 +115,6 @@ jobs:
             export CSC_IDENTITY_AUTO_DISCOVERY=true
           fi
           npm run build
-          for i in 1 2 3; do
-            if npm run runtime:node; then
-              break
-            fi
-            if [[ "$i" -eq 3 ]]; then
-              exit 1
-            fi
-            echo "runtime:node failed (attempt $i/3), retrying in 10s…"
-            sleep 10
-          done
           npx electron-builder --config electron-builder.config.cjs ${{ matrix.electron_args }} --publish never
 
       - name: Verify macOS signature
