@@ -4,9 +4,9 @@ import {
   LuLayoutGrid,
   LuPanelLeft,
   LuPanelRight,
+  LuSettings,
 } from 'react-icons/lu';
 import { TitleBar } from './TitleBar.jsx';
-import { AppThemeControl } from './AppThemeControl.jsx';
 import { TailscaleControl } from './TailscaleControl.jsx';
 import {
   TailscaleIcon,
@@ -34,6 +34,7 @@ import {
   TUNNELS_UPDATE_EVENT,
 } from './TunnelsView.jsx';
 import { KeysView, KeyDetailPanel } from './KeysView.jsx';
+import { SettingsView } from './SettingsView.jsx';
 import { CommandPalette } from './CommandPalette.jsx';
 import { MultiRunModal } from './MultiRunModal.jsx';
 import { SnippetVarsModal } from './SnippetVarsModal.jsx';
@@ -64,7 +65,8 @@ function readNavSection() {
     v === 'snippets' ||
     v === 'history' ||
     v === 'tunnels' ||
-    v === 'keys'
+    v === 'keys' ||
+    v === 'settings'
   ) {
     return v;
   }
@@ -121,6 +123,7 @@ export default function App() {
   const [ctxMenu, setCtxMenu] = useState(null);
   const [mainView, setMainView] = useState('hosts'); // hosts | session
   const [navSection, setNavSection] = useState(readNavSection);
+  const [settingsSection, setSettingsSection] = useState('appearance');
   /** @type {[null | { mode: 'add' | 'edit' | 'duplicate', snippet?: object }, Function]} */
   const [snippetDetail, setSnippetDetail] = useState(null);
   /** @type {[null | object, Function]} */
@@ -1487,6 +1490,17 @@ export default function App() {
       if (e.key.toLowerCase() === 'k' && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setCmdPaletteOpen((v) => !v);
+      } else if (e.key === ',' && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setSettingsSection('appearance');
+        setNavSection('settings');
+        localStorage.setItem(NAV_KEY, 'settings');
+        setMainView('hosts');
+        setHostDetail(null);
+        setSnippetDetail(null);
+        setHistoryDetail(null);
+        setTunnelDetail(null);
+        setKeyDetail(null);
       } else if (e.key === 't' && !e.shiftKey) {
         e.preventDefault();
         addTab();
@@ -1642,11 +1656,14 @@ export default function App() {
   );
 
   const reconnectPane = useCallback(
-    async (tabId, paneId) => {
+    async (tabId, paneId, opts = {}) => {
       const tab = tabsRef.current.find((t) => t.id === tabId && t.kind === 'terminal');
       const pane = tab?.panes?.find((p) => p.id === paneId);
       if (!pane || !pane.ssh) return;
-      const useTailscale = Boolean(pane.useTailscale);
+      const useTailscale =
+        typeof opts?.useTailscale === 'boolean'
+          ? opts.useTailscale
+          : Boolean(pane.useTailscale);
       if (useTailscale) {
         const ready = await ensureTailscaleConnected();
         if (!ready) return;
@@ -1657,10 +1674,14 @@ export default function App() {
       } catch {
         scrollback = '';
       }
+      const nextCwd =
+        pane.cwd && pane.cwd.trim() && pane.cwd.trim() !== '~'
+          ? pane.cwd.trim()
+          : null;
       requestCreate(
         {
           ssh: pane.ssh,
-          cwd: pane.cwd || null,
+          cwd: nextCwd,
           useTailscale,
           replacePane: { tabId, oldPaneId: paneId, scrollback },
         },
@@ -1669,7 +1690,7 @@ export default function App() {
           cols: 120,
           rows: 32,
           ssh: pane.ssh,
-          remoteCwd: pane.cwd || null,
+          remoteCwd: nextCwd,
           useTailscale,
         }
       );
@@ -1713,7 +1734,8 @@ export default function App() {
         id === 'snippets' ||
         id === 'history' ||
         id === 'tunnels' ||
-        id === 'keys'
+        id === 'keys' ||
+        id === 'settings'
       ) {
         localStorage.setItem(NAV_KEY, id);
         setMainView('hosts');
@@ -1726,6 +1748,18 @@ export default function App() {
     },
     [openConfigEditor, openSftpTab]
   );
+
+  const openSettings = useCallback((section = 'appearance') => {
+    setSettingsSection(section || 'appearance');
+    setNavSection('settings');
+    localStorage.setItem(NAV_KEY, 'settings');
+    setMainView('hosts');
+    setHostDetail(null);
+    setSnippetDetail(null);
+    setHistoryDetail(null);
+    setTunnelDetail(null);
+    setKeyDetail(null);
+  }, []);
 
   const openSftpForHost = useCallback(
     (host, opts = {}) => {
@@ -1755,26 +1789,56 @@ export default function App() {
     setMainView('session');
   }, []);
 
+  useEffect(() => {
+    if (!activeId || mainView !== 'session') return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.top-chrome .tab.active');
+      el?.scrollIntoView?.({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    });
+  }, [activeId, mainView, tabs.length]);
+
   const sshHostStatuses = useMemo(() => {
-    /** @type {Map<string, 'connecting' | 'connected'>} */
+    /** @type {Map<string, 'connecting' | 'connected' | 'error' | 'disconnected'>} */
     const map = new Map();
+    const rank = { disconnected: 1, error: 2, connected: 3, connecting: 4 };
+    const setStatus = (alias, next) => {
+      const cur = map.get(alias);
+      if (!cur || (rank[next] || 0) >= (rank[cur] || 0)) {
+        map.set(alias, next);
+      }
+    };
     for (const t of tabs) {
       if (t.kind !== 'terminal') continue;
       for (const p of t.panes || []) {
-        if (!p?.ssh || p.alive === false) continue;
-        const cur = map.get(p.ssh);
+        if (!p?.ssh) continue;
+        if (p.alive === false) {
+          setStatus(p.ssh, p.sshStatus === 'error' ? 'error' : 'disconnected');
+          continue;
+        }
         if (p.sshStatus === 'connecting') {
-          map.set(p.ssh, 'connecting');
-        } else if (
-          (p.sshStatus === 'connected' || !p.sshStatus) &&
-          cur !== 'connecting'
-        ) {
-          map.set(p.ssh, 'connected');
+          setStatus(p.ssh, 'connecting');
+        } else {
+          setStatus(p.ssh, 'connected');
         }
       }
     }
     return map;
   }, [tabs]);
+
+  const activeSessionHost = useMemo(() => {
+    if (mainView !== 'session') return null;
+    const tab = tabs.find((t) => t.id === activeId);
+    if (!tab) return null;
+    if (tab.kind === 'terminal') {
+      const pane =
+        tab.panes?.find((p) => p.id === tab.focusedPaneId) || tab.panes?.[0];
+      return pane?.ssh || null;
+    }
+    if (tab.kind === 'sftp') {
+      return tab.sftp?.alias || tab.sftp?.displayAlias || null;
+    }
+    return null;
+  }, [mainView, tabs, activeId]);
 
   const connectedSshRouteByAlias = useMemo(() => {
     /** @type {Map<string, boolean>} */
@@ -1815,8 +1879,29 @@ export default function App() {
         session={mainView === 'session'}
         trailing={
           <div className="chrome-trailing-row">
-            <TailscaleControl />
-            <AppThemeControl />
+            <TailscaleControl
+              active={
+                mainView === 'hosts' &&
+                navSection === 'settings' &&
+                settingsSection === 'tailscale'
+              }
+              onOpenSettings={openSettings}
+            />
+            <button
+              type="button"
+              className={`chrome-panel-toggle ${
+                mainView === 'hosts' &&
+                navSection === 'settings' &&
+                settingsSection !== 'tailscale'
+                  ? 'active'
+                  : ''
+              }`}
+              title="Settings (⌘,)"
+              aria-label="Open Settings"
+              onClick={() => openSettings('appearance')}
+            >
+              <LuSettings size={15} aria-hidden="true" />
+            </button>
             {mainView === 'session' ? (
               <div
                 className="chrome-panel-toggles"
@@ -1875,7 +1960,15 @@ export default function App() {
             <span className="tab-title">Hosts</span>
           </button>
           <div className="tab-sep" aria-hidden="true" />
-          <div className="tabs" onContextMenu={(e) => openCtxMenu(e, null)}>
+          <div
+            className="tabs"
+            onContextMenu={(e) => openCtxMenu(e, null)}
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
+          >
             {tabs.map((tab) => {
               const isDrop =
                 dropTarget?.id === tab.id &&
@@ -2005,35 +2098,35 @@ export default function App() {
                 </div>
               );
             })}
-            <div className="new-tab-group">
-              <button
-                type="button"
-                className="new-tab"
-                onClick={() => {
-                  void addTab({ useTailscale: false });
-                }}
-                onContextMenu={(e) => openCtxMenu(e, null)}
-                title="New terminal (direct)"
-              >
-                +
-              </button>
-              <button
-                type="button"
-                className={`new-tab new-tab-ts ${tsReady ? 'ready' : ''}`}
-                onClick={() => {
-                  void addTab({ useTailscale: true });
-                }}
-                onContextMenu={(e) => openCtxMenu(e, null)}
-                title={
-                  tsReady
-                    ? 'New terminal via Tailscale'
-                    : 'New terminal via Tailscale (connects Tailscale first)'
-                }
-                aria-label="New terminal via Tailscale"
-              >
-                <TailscaleIcon size={12} />
-              </button>
-            </div>
+          </div>
+          <div className="new-tab-group">
+            <button
+              type="button"
+              className="new-tab"
+              onClick={() => {
+                void addTab({ useTailscale: false });
+              }}
+              onContextMenu={(e) => openCtxMenu(e, null)}
+              title="New terminal (direct)"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className={`new-tab new-tab-ts ${tsReady ? 'ready' : ''}`}
+              onClick={() => {
+                void addTab({ useTailscale: true });
+              }}
+              onContextMenu={(e) => openCtxMenu(e, null)}
+              title={
+                tsReady
+                  ? 'New terminal via Tailscale'
+                  : 'New terminal via Tailscale (connects Tailscale first)'
+              }
+              aria-label="New terminal via Tailscale"
+            >
+              <TailscaleIcon size={12} />
+            </button>
           </div>
         </div>
       </TitleBar>
@@ -2045,7 +2138,8 @@ export default function App() {
               navSection === 'snippets' ||
               navSection === 'history' ||
               navSection === 'tunnels' ||
-              navSection === 'keys'
+              navSection === 'keys' ||
+              navSection === 'settings'
                 ? navSection
                 : 'hosts'
             }
@@ -2060,6 +2154,7 @@ export default function App() {
           <SessionHostsRail
             hostsApi={hostsApi}
             hostStatuses={sshHostStatuses}
+            activeHostAlias={activeSessionHost}
             hostOsByAlias={hostOs.osByAlias}
             onConnect={connectSsh}
             onOpenSftp={openSftpForHost}
@@ -2166,6 +2261,15 @@ export default function App() {
                     return updated ? { mode: 'view', sshKey: updated } : cur;
                   });
                 }}
+              />
+            ) : navSection === 'settings' ? (
+              <SettingsView
+                initialSection={settingsSection}
+                configPath={hostsApi.configPath || '~/.ssh/config'}
+                osCacheCount={Object.keys(hostOs.osByAlias || {}).length}
+                onClearOsCache={() => hostOs.clearAll?.()}
+                onOpenConfig={openConfigAndShow}
+                onOpenKeys={() => selectNav('keys')}
               />
             ) : navSection === 'history' ? (
               <CommandHistoryView
@@ -2589,6 +2693,10 @@ export default function App() {
             selectNav('keys');
           } else if (actionId === 'nav-hosts') {
             selectNav('hosts');
+          } else if (actionId === 'open-settings') {
+            openSettings('appearance');
+          } else if (actionId === 'open-settings-tailscale') {
+            openSettings('tailscale');
           } else if (actionId === 'open-config') {
             openConfigAndShow();
           }

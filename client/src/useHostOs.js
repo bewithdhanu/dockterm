@@ -88,5 +88,15 @@ export function useHostOs() {
     [osByAlias]
   );
 
-  return { osByAlias, ensure, getOs };
+  const clearAll = useCallback(() => {
+    try {
+      localStorage.removeItem(OS_KEY);
+      localStorage.removeItem(LEGACY_OS_KEY);
+    } catch {
+      /* ignore */
+    }
+    setOsByAlias({});
+  }, []);
+
+  return { osByAlias, ensure, getOs, clearAll };
 }

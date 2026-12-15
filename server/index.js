@@ -1110,15 +1110,67 @@ function createSshPty(
     }${tailscaleArgs.length ? ' (tailscale)' : ''}`
   );
 
-  if (remoteCwd && typeof remoteCwd === 'string' && remoteCwd.trim() && !passwordAuth) {
-    const cdCmd = `cd ${escapeShellArg(remoteCwd.trim())}\n`;
-    setTimeout(() => {
+  const buildRemoteCdCommand = (rawCwd) => {
+    const trimmed = typeof rawCwd === 'string' ? rawCwd.trim() : '';
+    if (!trimmed || trimmed === '~' || trimmed === '~/') return null;
+    if (trimmed.startsWith('~/')) {
+      const rel = trimmed.slice(2).replace(/^\/+/, '');
+      if (!rel) return null;
+      return `cd ~/${escapeShellArg(rel)}\n`;
+    }
+    return `cd ${escapeShellArg(trimmed)}\n`;
+  };
+
+  const cdCmd = !passwordAuth ? buildRemoteCdCommand(remoteCwd) : null;
+  if (cdCmd) {
+    // Only send `cd` AFTER SSH outputs an actual interactive shell prompt —
+    // never inject into a connecting/failing SSH stream or leak into error logs.
+    let pendingBuf = '';
+    let settled = false;
+    let dataSub = null;
+    let exitSub = null;
+    let guardTimer = null;
+    const cleanupCd = () => {
+      if (settled) return;
+      settled = true;
       try {
-        term.write(cdCmd);
+        dataSub?.dispose?.();
       } catch {
         /* ignore */
       }
-    }, 600);
+      try {
+        exitSub?.dispose?.();
+      } catch {
+        /* ignore */
+      }
+      if (guardTimer) clearTimeout(guardTimer);
+    };
+    const stripSimpleAnsi = (s) =>
+      String(s || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+    const looksLikePrompt = (s) => {
+      const plain = stripSimpleAnsi(s).trimEnd();
+      if (!plain) return false;
+      const lastLine = plain.split(/\r?\n/).pop() || '';
+      if (/password:|passphrase|continue connecting|verification code|socks|permission denied|connection closed/i.test(lastLine)) {
+        return false;
+      }
+      return /[$#%❯➜]\s*$/.test(lastLine);
+    };
+
+    dataSub = term.onData((chunk) => {
+      if (settled) return;
+      pendingBuf = (pendingBuf + String(chunk || '')).slice(-2000);
+      if (looksLikePrompt(pendingBuf)) {
+        cleanupCd();
+        try {
+          term.write(cdCmd);
+        } catch {
+          /* ignore */
+        }
+      }
+    });
+    exitSub = term.onExit(() => cleanupCd());
+    guardTimer = setTimeout(cleanupCd, 15000);
   }
 
   return term;

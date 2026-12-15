@@ -296,9 +296,47 @@ export function getConnectionTermThemeId(connectionKey) {
   return readConnectionThemeMap()[key] || null;
 }
 
+const GLOBAL_DEFAULT_THEME_KEY = 'dockterm.default-term-theme';
+
+/** User-chosen global default terminal theme id, or null to follow app light/dark. */
+export function getGlobalDefaultTermThemeId() {
+  try {
+    const id = localStorage.getItem(GLOBAL_DEFAULT_THEME_KEY);
+    if (id && TERMINAL_THEMES.some((t) => t.id === id)) return id;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+export function setGlobalDefaultTermThemeId(id) {
+  try {
+    if (!id || id === 'follow-app' || !TERMINAL_THEMES.some((t) => t.id === id)) {
+      localStorage.removeItem(GLOBAL_DEFAULT_THEME_KEY);
+    } else {
+      localStorage.setItem(GLOBAL_DEFAULT_THEME_KEY, id);
+    }
+  } catch {
+    /* ignore */
+  }
+  notifyAppAppearanceAffectsTerminals();
+  return getGlobalDefaultTermThemeId();
+}
+
+export function countConnectionThemeOverrides() {
+  return Object.keys(readConnectionThemeMap()).length;
+}
+
+export function clearConnectionThemeOverrides() {
+  writeConnectionThemeMap({});
+  notifyAppAppearanceAffectsTerminals();
+}
+
 export function getDefaultTermThemeId(
   appearance = getResolvedAppAppearance()
 ) {
+  const globalOverride = getGlobalDefaultTermThemeId();
+  if (globalOverride) return globalOverride;
   return appearance === 'light'
     ? LIGHT_DEFAULT_TERM_THEME_ID
     : DARK_DEFAULT_TERM_THEME_ID;

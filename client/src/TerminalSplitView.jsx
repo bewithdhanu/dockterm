@@ -173,12 +173,13 @@ export function TerminalSplitView({
               sshHost={pane.ssh || null}
               alive={pane.alive !== false}
               hostEnv={env}
+              useTailscale={Boolean(pane.useTailscale)}
               onTitle={(title) => onPaneTitle?.(pane.id, title)}
               onCwd={(cwd) => onPaneCwd?.(pane.id, cwd)}
               onClose={() => onClosePane?.(pane.id)}
               onReconnect={
                 pane.ssh && onReconnectPane
-                  ? () => onReconnectPane(tab.id, pane.id)
+                  ? (opts) => onReconnectPane(tab.id, pane.id, opts)
                   : null
               }
             />
@@ -196,7 +197,7 @@ export function TerminalSplitView({
             onOpenSftp={onOpenSftp}
             onReconnect={
               pane.ssh && onReconnectPane
-                ? () => onReconnectPane(tab.id, pane.id)
+                ? (opts) => onReconnectPane(tab.id, pane.id, opts)
                 : null
             }
           />

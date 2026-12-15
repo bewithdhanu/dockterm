@@ -196,6 +196,8 @@ export function CommandPalette({
       { id: 'nav-tunnels', title: 'Open Port Forwards (Tunnels)', subtitle: 'Manage Local, Remote, and SOCKS tunnels', icon: <LuArrowRightLeft size={15} /> },
       { id: 'nav-keys', title: 'Open SSH Key Manager', subtitle: 'Generate, inspect, and deploy SSH keys', icon: <LuKeyRound size={15} /> },
       { id: 'nav-hosts', title: 'Go to Hosts', subtitle: 'Browse all SSH hosts', icon: <LuLayoutGrid size={15} /> },
+      { id: 'open-settings', title: 'Open Settings', subtitle: 'Theme, accent color, terminal palette, Tailscale, safety (⌘,)', icon: <LuSettings size={15} /> },
+      { id: 'open-settings-tailscale', title: 'Tailscale Settings & Exit Nodes', subtitle: 'Manage app-only Tailscale connection and exit nodes', icon: <TailscaleIcon size={14} /> },
       { id: 'open-config', title: 'Edit ~/.ssh/config (Monaco)', subtitle: 'Open raw OpenSSH config editor', icon: <LuSettings size={15} /> },
     ];
     for (const act of actions) {

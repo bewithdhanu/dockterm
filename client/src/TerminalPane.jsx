@@ -131,45 +131,68 @@ function parseHostKeyInfo(plain) {
 
 function classifyConnectError(plain) {
   const lower = String(plain || '').toLowerCase();
+  if (/dockterm-socks5|socks\s*server\s*failure|socks5/i.test(lower)) {
+    return {
+      label: 'Tailscale proxy error',
+      summary:
+        'App-only Tailscale could not reach this host. Check your Tailscale exit node, or reconnect directly.',
+      failedStep: 1,
+      isProxyError: true,
+    };
+  }
   if (/permission denied|authentication failed|too many authentication/i.test(lower)) {
     return {
       label: 'Authentication failed',
       summary: 'Credentials were rejected by the remote host.',
+      failedStep: 3,
+      isProxyError: false,
     };
   }
   if (/connection refused/i.test(lower)) {
     return {
       label: 'Connection refused',
       summary: 'Nothing is accepting SSH on that host/port.',
+      failedStep: 1,
+      isProxyError: false,
     };
   }
   if (/timed out|timeout/i.test(lower)) {
     return {
       label: 'Timed out',
       summary: 'The host did not respond in time.',
+      failedStep: 1,
+      isProxyError: false,
     };
   }
   if (/could not resolve|name or service not known|nodename nor servname/i.test(lower)) {
     return {
       label: 'Host not found',
       summary: 'DNS could not resolve that hostname.',
+      failedStep: 0,
+      isProxyError: false,
     };
   }
   if (/no route to host|network is unreachable/i.test(lower)) {
     return {
       label: 'Unreachable',
       summary: 'No network path to the remote host.',
+      failedStep: 1,
+      isProxyError: false,
     };
   }
   if (/host key verification failed/i.test(lower)) {
     return {
       label: 'Host key mismatch',
       summary: 'The remote key does not match known_hosts.',
+      failedStep: 2,
+      isProxyError: false,
     };
   }
   return {
     label: 'Connection failed',
     summary: 'SSH could not complete the session.',
+    failedStep: 1,
+    isProxyError: false,
   };
 }
 
@@ -193,21 +216,25 @@ function inferConnectStep(plain, opts = {}) {
 const CONNECT_STEPS = [
   {
     id: 'resolve',
+    shortLabel: 'Resolve',
     label: 'Resolve host',
     log: 'Resolving hostname and reading SSH config…',
   },
   {
     id: 'tcp',
+    shortLabel: 'Connect',
     label: 'Open connection',
     log: 'Opening a TCP connection to the remote SSH service…',
   },
   {
     id: 'verify',
+    shortLabel: 'Verify',
     label: 'Verify host key',
     log: 'Checking the remote host key against known_hosts…',
   },
   {
     id: 'auth',
+    shortLabel: 'Auth',
     label: 'Authenticate',
     log: 'Negotiating encryption and authenticating…',
   },
@@ -256,9 +283,13 @@ function deriveSshBanner(text, mode, host, opts = {}) {
       detail: lastMeaningfulLines(plain, 6) || null,
       facts,
       steps: CONNECT_STEPS,
-      stepIndex: CONNECT_STEPS.length - 1,
+      stepIndex:
+        typeof err.failedStep === 'number'
+          ? err.failedStep
+          : CONNECT_STEPS.length - 1,
+      isProxyError: Boolean(err.isProxyError),
       confirm: null,
-      hint: 'Tab kept open — dismiss to read the terminal, or close the tab.',
+      hint: 'Scrollback preserved — dismiss to read the terminal, or retry.',
     };
   }
 
@@ -505,6 +536,7 @@ export function TerminalPane({
   isSsh = false,
   sshStatus = null,
   sshHost = null,
+  useTailscale = false,
   alive = true,
   hostEnv = '',
 }) {
@@ -564,6 +596,7 @@ export function TerminalPane({
   const pipelineProgressRef = useRef(0);
   const [logCopied, setLogCopied] = useState(false);
   const logCopiedTimerRef = useRef(null);
+  const [reconnectBannerDismissed, setReconnectBannerDismissed] = useState(false);
 
   onTitleRef.current = onTitle;
   onCwdRef.current = onCwd;
@@ -586,6 +619,7 @@ export function TerminalPane({
       divertRef.current = true;
       finishedConnectRef.current = false;
       overlayDismissedRef.current = false;
+      setReconnectBannerDismissed(false);
       setHostKeyAnswered(false);
       setConnectStartedAt(Date.now());
       setElapsedSec(0);
@@ -640,8 +674,20 @@ export function TerminalPane({
       if (!term) return;
       try {
         if (hasHistoryRef.current) {
-          // Preserve restored scrollback — only mark the reconnect.
-          term.write('\r\n\x1b[90m── reconnected ──\x1b[0m\r\n');
+          // Preserve restored scrollback — write a single clean reconnect divider
+          // (skip if the tail of restored scrollback already ends with a divider).
+          const prevPlain = stripAnsi(initialScrollbackRef.current || '');
+          const prevLines = prevPlain
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const tailTwo = prevLines.slice(-2);
+          const alreadyMarked = tailTwo.some((l) => /──\s*reconnected\s*──/.test(l));
+          if (!alreadyMarked) {
+            term.write('\r\n\x1b[90m── reconnected ──\x1b[0m\r\n');
+          } else {
+            term.write('\r\n');
+          }
           if (prompt) term.write(prompt);
         } else {
           // Fresh session: drop MOTD / connect noise, start clean.
@@ -1505,11 +1551,14 @@ export function TerminalPane({
     }
   };
 
+  // Never collide with the connecting/error overlay card; only show the compact
+  // top reconnect bar after a drop or once the error card has been dismissed.
   const showReconnectBanner =
     isSsh &&
     alive === false &&
     sshStatus !== 'connecting' &&
-    (!overlay || overlay.mode !== 'connecting');
+    !overlay &&
+    !reconnectBannerDismissed;
 
   return (
     <div
@@ -1600,13 +1649,34 @@ export function TerminalPane({
           <span>
             Connection to <strong>{sshHost || 'host'}</strong> closed — scrollback preserved.
           </span>
-          <button
-            type="button"
-            className="btn btn-xs primary"
-            onClick={() => onReconnect()}
-          >
-            <LuRefreshCw size={12} /> Reconnect
-          </button>
+          <div className="term-reconnect-actions">
+            <button
+              type="button"
+              className="btn btn-xs primary"
+              onClick={() => onReconnect()}
+            >
+              <LuRefreshCw size={12} /> {useTailscale ? 'Reconnect (Tailscale)' : 'Reconnect'}
+            </button>
+            {useTailscale ? (
+              <button
+                type="button"
+                className="btn btn-xs"
+                onClick={() => onReconnect({ useTailscale: false })}
+                title="Reconnect directly without Tailscale proxy"
+              >
+                Direct
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="term-search-nav"
+              onClick={() => setReconnectBannerDismissed(true)}
+              title="Dismiss banner"
+              aria-label="Dismiss reconnect banner"
+            >
+              <LuX size={13} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1652,14 +1722,15 @@ export function TerminalPane({
               {overlay.mode === 'error' ? (
                 <button
                   type="button"
-                  className="ssh-connect-toast-btn quiet"
+                  className="ssh-connect-toast-dismiss"
+                  title="Dismiss to view preserved scrollback"
+                  aria-label="Dismiss error card"
                   onClick={() => {
                     overlayDismissedRef.current = true;
                     setOverlay(null);
-                    onClose?.();
                   }}
                 >
-                  Close
+                  <LuX size={14} aria-hidden="true" />
                 </button>
               ) : null}
             </div>
@@ -1669,11 +1740,17 @@ export function TerminalPane({
             <div className="ssh-connect-pipeline" aria-label="Connection progress">
               {banner.steps.map((step, i) => {
                 const p = pipelineProgress;
+                const failIdx = Math.min(
+                  Math.max(banner.stepIndex ?? banner.steps.length - 1, 0),
+                  banner.steps.length - 1
+                );
                 const state =
                   banner.kind === 'error'
-                    ? i < banner.steps.length - 1
+                    ? i < failIdx
                       ? 'done'
-                      : 'error'
+                      : i === failIdx
+                        ? 'error'
+                        : 'pending'
                     : p >= i + 1
                       ? 'done'
                       : p >= i
@@ -1681,13 +1758,21 @@ export function TerminalPane({
                         : 'pending';
                 const lineFill =
                   banner.kind === 'error'
-                    ? 100
+                    ? i <= failIdx
+                      ? 100
+                      : 0
                     : Math.max(0, Math.min(100, (p - (i - 1)) * 100));
+                const stepCaption =
+                  step.id === 'tcp' && (useTailscale || banner.isProxyError)
+                    ? 'Proxy'
+                    : step.shortLabel || step.label;
                 return (
                   <div key={step.id} className="ssh-connect-pipeline-item">
                     {i > 0 ? (
                       <span
-                        className="ssh-connect-pipeline-line"
+                        className={`ssh-connect-pipeline-line${
+                          banner.kind === 'error' && i === failIdx ? ' is-error' : ''
+                        }`}
                         aria-hidden="true"
                       >
                         <span
@@ -1696,18 +1781,27 @@ export function TerminalPane({
                         />
                       </span>
                     ) : null}
-                    <span
-                      className={`ssh-connect-pipeline-circle ${state}`}
-                      title={step.label}
-                      aria-label={`${step.label}: ${state}`}
-                    >
-                      <span className="ssh-connect-pipeline-ring" aria-hidden="true" />
-                      {state === 'done' ? (
-                        <span className="ssh-connect-pipeline-check" aria-hidden="true">
-                          ✓
-                        </span>
-                      ) : null}
-                    </span>
+                    <div className="ssh-connect-pipeline-node">
+                      <span
+                        className={`ssh-connect-pipeline-circle ${state}`}
+                        title={step.label}
+                        aria-label={`${step.label}: ${state}`}
+                      >
+                        <span className="ssh-connect-pipeline-ring" aria-hidden="true" />
+                        {state === 'done' ? (
+                          <span className="ssh-connect-pipeline-check" aria-hidden="true">
+                            ✓
+                          </span>
+                        ) : state === 'error' ? (
+                          <span className="ssh-connect-pipeline-check" aria-hidden="true">
+                            !
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className={`ssh-connect-pipeline-caption ${state}`}>
+                        {stepCaption}
+                      </span>
+                    </div>
                   </div>
                 );
               })}
@@ -1723,6 +1817,10 @@ export function TerminalPane({
           ) : (
             <div className="ssh-connect-stage-label">{banner.title}</div>
           )}
+
+          {banner.kind === 'error' && banner.summary ? (
+            <p className="ssh-connect-summary">{banner.summary}</p>
+          ) : null}
 
           {banner.confirm === 'hostkey' && banner.facts?.length ? (
             <dl className="ssh-connect-toast-facts">
@@ -1827,6 +1925,42 @@ export function TerminalPane({
                 </div>
               </form>
             )
+          ) : null}
+
+          {banner.kind === 'error' ? (
+            <div className="ssh-connect-toast-actions">
+              <button
+                type="button"
+                className="ssh-connect-toast-btn quiet"
+                onClick={() => {
+                  overlayDismissedRef.current = true;
+                  setOverlay(null);
+                  onClose?.();
+                }}
+              >
+                Close Tab
+              </button>
+              {(useTailscale || banner.isProxyError) && onReconnect ? (
+                <button
+                  type="button"
+                  className="ssh-connect-toast-btn"
+                  onClick={() => onReconnect({ useTailscale: false })}
+                  title="Reconnect directly without Tailscale proxy"
+                >
+                  Reconnect Direct
+                </button>
+              ) : null}
+              {onReconnect ? (
+                <button
+                  type="button"
+                  className="ssh-connect-toast-btn primary"
+                  onClick={() => onReconnect()}
+                >
+                  <LuRefreshCw size={12} aria-hidden="true" />{' '}
+                  {useTailscale ? 'Retry via Tailscale' : 'Reconnect'}
+                </button>
+              ) : null}
+            </div>
           ) : null}
 
           {banner.confirm === 'hostkey' ? (

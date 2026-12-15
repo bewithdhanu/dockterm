@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { LuChevronDown, LuStar } from 'react-icons/lu';
+import { LuChevronDown, LuPanelLeftClose, LuStar } from 'react-icons/lu';
 import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
@@ -18,6 +18,7 @@ function hostMeta(host) {
 export function SessionHostsRail({
   hostsApi,
   hostStatuses,
+  activeHostAlias = null,
   hostOsByAlias,
   onConnect,
   onOpenSftp,
@@ -134,9 +135,10 @@ export function SessionHostsRail({
             type="button"
             className="detail-panel-collapse"
             onClick={onCollapse}
-            title="Hide hosts"
+            title="Hide hosts sidebar"
+            aria-label="Hide hosts sidebar"
           >
-            ‹
+            <LuPanelLeftClose size={15} aria-hidden="true" />
           </button>
         </div>
 
@@ -167,8 +169,13 @@ export function SessionHostsRail({
           {!loading &&
             !error &&
             list.map((host) => {
-              const status = hostStatus(host.sshAlias || host.alias);
-              const os = hostOsByAlias?.[host.sshAlias || host.alias];
+              const hostKey = host.sshAlias || host.alias;
+              const status = hostStatus(hostKey);
+              const isActiveTab = Boolean(
+                activeHostAlias &&
+                  (activeHostAlias === hostKey || activeHostAlias === host.alias)
+              );
+              const os = hostOsByAlias?.[hostKey];
               const metaObj = hostMetaMap[host.alias] || {};
               const meta = hostMeta(host);
               const menuOpen = ctxMenu?.host?.alias === host.alias;
@@ -176,8 +183,10 @@ export function SessionHostsRail({
                 <div
                   key={host.alias}
                   className={`session-host-row ${status ? `status-${status}` : ''} ${
-                    metaObj.env ? `host-env-${metaObj.env}` : ''
-                  } ${menuOpen ? 'menu-open' : ''}`}
+                    isActiveTab ? 'is-active' : ''
+                  } ${metaObj.env ? `host-env-${metaObj.env}` : ''} ${
+                    menuOpen ? 'menu-open' : ''
+                  }`}
                   role="button"
                   tabIndex={0}
                   onClick={() => connect(host)}
@@ -201,6 +210,15 @@ export function SessionHostsRail({
                         <span className="session-host-name" title={host.alias}>
                           {host.alias}
                         </span>
+                        {status === 'error' ? (
+                          <span className="session-host-status-badge error" title="Connection failed">
+                            Failed
+                          </span>
+                        ) : status === 'disconnected' ? (
+                          <span className="session-host-status-badge disconnected" title="Disconnected">
+                            Closed
+                          </span>
+                        ) : null}
                         {metaObj.favorite ? (
                           <LuStar size={10} className="host-fav-star" title="Favorite" />
                         ) : null}

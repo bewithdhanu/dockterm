@@ -1,6 +1,7 @@
 import {
   LuArrowRightLeft,
   LuCode,
+  LuFileCode,
   LuFolderSync,
   LuHistory,
   LuKeyRound,
@@ -8,7 +9,7 @@ import {
   LuSettings,
 } from 'react-icons/lu';
 
-const ITEMS = [
+const PRIMARY_ITEMS = [
   {
     id: 'hosts',
     label: 'Hosts',
@@ -42,30 +43,46 @@ const ITEMS = [
   {
     id: 'config',
     label: 'Config',
-    icon: <LuSettings size={18} aria-hidden="true" />,
+    icon: <LuFileCode size={18} aria-hidden="true" />,
   },
 ];
 
 export function NavRail({ active, onSelect, activeTunnelCount = 0 }) {
   return (
     <nav className="nav-rail" aria-label="Main">
-      {ITEMS.map((item) => (
+      <div className="nav-rail-primary">
+        {PRIMARY_ITEMS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav-rail-item ${active === item.id ? 'active' : ''}`}
+            onClick={() => onSelect?.(item.id)}
+            title={item.label}
+          >
+            <span className="nav-rail-icon">
+              {item.icon}
+              {item.id === 'tunnels' && activeTunnelCount > 0 ? (
+                <span className="nav-rail-badge">{activeTunnelCount}</span>
+              ) : null}
+            </span>
+            <span className="nav-rail-label">{item.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="nav-rail-bottom">
         <button
-          key={item.id}
           type="button"
-          className={`nav-rail-item ${active === item.id ? 'active' : ''}`}
-          onClick={() => onSelect?.(item.id)}
-          title={item.label}
+          className={`nav-rail-item ${active === 'settings' ? 'active' : ''}`}
+          onClick={() => onSelect?.('settings')}
+          title="Settings (⌘,)"
         >
           <span className="nav-rail-icon">
-            {item.icon}
-            {item.id === 'tunnels' && activeTunnelCount > 0 ? (
-              <span className="nav-rail-badge">{activeTunnelCount}</span>
-            ) : null}
+            <LuSettings size={18} aria-hidden="true" />
           </span>
-          <span className="nav-rail-label">{item.label}</span>
+          <span className="nav-rail-label">Settings</span>
         </button>
-      ))}
+      </div>
     </nav>
   );
 }

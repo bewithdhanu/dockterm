@@ -1,5 +1,75 @@
 const APP_THEME_KEY = 'dockterm.app-theme';
+const APP_ACCENT_KEY = 'dockterm.app-accent';
 export const APP_THEME_EVENT = 'dockterm-app-theme';
+
+export const ACCENT_PRESETS = [
+  {
+    id: 'blue',
+    label: 'Blue',
+    dark: '#3b82f6',
+    darkSoft: 'rgba(59, 130, 246, 0.18)',
+    light: '#2563eb',
+    lightSoft: 'rgba(37, 99, 235, 0.12)',
+  },
+  {
+    id: 'indigo',
+    label: 'Indigo',
+    dark: '#6366f1',
+    darkSoft: 'rgba(99, 102, 241, 0.2)',
+    light: '#4f46e5',
+    lightSoft: 'rgba(79, 70, 229, 0.12)',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    dark: '#8b5cf6',
+    darkSoft: 'rgba(139, 92, 246, 0.2)',
+    light: '#7c3aed',
+    lightSoft: 'rgba(124, 58, 237, 0.12)',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    dark: '#10b981',
+    darkSoft: 'rgba(16, 185, 129, 0.18)',
+    light: '#059669',
+    lightSoft: 'rgba(5, 150, 105, 0.12)',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    dark: '#f59e0b',
+    darkSoft: 'rgba(245, 158, 11, 0.18)',
+    light: '#d97706',
+    lightSoft: 'rgba(217, 119, 6, 0.12)',
+  },
+  {
+    id: 'rose',
+    label: 'Rose',
+    dark: '#f43f5e',
+    darkSoft: 'rgba(244, 63, 94, 0.18)',
+    light: '#e11d48',
+    lightSoft: 'rgba(225, 29, 72, 0.12)',
+  },
+];
+
+export function getAppAccentId() {
+  try {
+    const v = localStorage.getItem(APP_ACCENT_KEY);
+    if (v && ACCENT_PRESETS.some((a) => a.id === v)) return v;
+  } catch {
+    /* ignore */
+  }
+  return 'blue';
+}
+
+function resolveAccentTokens(appearance, accentId = getAppAccentId()) {
+  const preset =
+    ACCENT_PRESETS.find((a) => a.id === accentId) || ACCENT_PRESETS[0];
+  return appearance === 'light'
+    ? { '--accent': preset.light, '--accent-soft': preset.lightSoft }
+    : { '--accent': preset.dark, '--accent-soft': preset.darkSoft };
+}
 
 /** @typedef {'light' | 'dark' | 'system'} AppThemePref */
 /** @typedef {'light' | 'dark'} ResolvedAppearance */
@@ -65,8 +135,15 @@ export function getResolvedAppAppearance(pref = getAppThemePref()) {
   return 'dark';
 }
 
-export function applyAppChrome(appearance = getResolvedAppAppearance()) {
-  const tokens = appearance === 'light' ? LIGHT_CHROME : DARK_CHROME;
+export function applyAppChrome(
+  appearance = getResolvedAppAppearance(),
+  accentId = getAppAccentId()
+) {
+  const baseTokens = appearance === 'light' ? LIGHT_CHROME : DARK_CHROME;
+  const tokens = {
+    ...baseTokens,
+    ...resolveAccentTokens(appearance, accentId),
+  };
   try {
     const root = document.documentElement;
     root.dataset.theme = appearance;
@@ -85,10 +162,25 @@ function dispatchAppTheme(detail) {
       detail: {
         pref: getAppThemePref(),
         appearance: getResolvedAppAppearance(),
+        accent: getAppAccentId(),
         ...detail,
       },
     })
   );
+}
+
+export function setAppAccentId(accentId) {
+  const preset =
+    ACCENT_PRESETS.find((a) => a.id === accentId) || ACCENT_PRESETS[0];
+  try {
+    localStorage.setItem(APP_ACCENT_KEY, preset.id);
+  } catch {
+    /* ignore */
+  }
+  const appearance = getResolvedAppAppearance();
+  applyAppChrome(appearance, preset.id);
+  dispatchAppTheme({ accent: preset.id, appearance });
+  return preset.id;
 }
 
 /** @param {AppThemePref} pref */

@@ -334,12 +334,12 @@ export function TerminalFooter({
           {sessionDown && sshHost && onReconnect && (
             <button
               type="button"
-              className="term-footer-stats-btn active"
+              className="term-footer-stats-btn"
               onClick={() => onReconnect()}
               title="Reconnect SSH session"
             >
-              <LuRefreshCw size={11} style={{ marginRight: 4 }} />
-              Reconnect
+              <LuRefreshCw size={11} aria-hidden="true" />
+              <span>Reconnect</span>
             </button>
           )}
           {toolsReady && (
@@ -408,20 +408,21 @@ export function TerminalFooter({
               >
                 Stats
               </button>
-              <button
-                type="button"
-                className="term-footer-stats-btn"
-                onClick={() =>
-                  window.dispatchEvent(
-                    new CustomEvent('dockterm:export-transcript', { detail: { id } })
-                  )
-                }
-                title="Export terminal session transcript (.md)"
-              >
-                <LuDownload size={11} />
-              </button>
             </>
           )}
+          <button
+            type="button"
+            className="term-footer-stats-btn"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('dockterm:export-transcript', { detail: { id } })
+              )
+            }
+            title="Export terminal session transcript (.md)"
+          >
+            <LuDownload size={11} aria-hidden="true" />
+            {sessionDown ? <span>Export</span> : null}
+          </button>
         </div>
       </div>
 
