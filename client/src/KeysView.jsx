@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HostSelect } from './HostTagsUI.jsx';
 import {
   LuCheck,
   LuCopy,
@@ -44,6 +45,7 @@ export function KeyDetailPanel({
   mode = 'view', // 'generate' | 'view'
   sshKey = null,
   hosts = [],
+  hostMeta = {},
   onClose,
   onKeysUpdated,
 }) {
@@ -427,21 +429,17 @@ export function KeyDetailPanel({
               {deployError && <div className="form-error">{deployError}</div>}
               {deployResult && <div className="form-success">{deployResult}</div>}
 
-              <label>
-                <span>Target SSH Host</span>
+              <div className="dt-tag-form-field">
+                <span className="dt-tag-form-label">Target SSH Host</span>
                 {hosts.length > 0 ? (
-                  <select
+                  <HostSelect
                     value={deployAlias}
-                    onChange={(e) => setDeployAlias(e.target.value)}
-                    required
-                  >
-                    {hosts.map((h) => (
-                      <option key={h.alias} value={h.alias}>
-                        {h.alias} ({h.user ? `${h.user}@` : ''}
-                        {h.hostName || h.alias})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setDeployAlias}
+                    hosts={hosts}
+                    hostMeta={hostMeta}
+                    placeholder="Select target SSH host…"
+                    ariaLabel="Target SSH Host"
+                  />
                 ) : (
                   <input
                     value={deployAlias}
@@ -450,7 +448,7 @@ export function KeyDetailPanel({
                     required
                   />
                 )}
-              </label>
+              </div>
 
               <label className="check-row">
                 <input
@@ -684,8 +682,19 @@ export function KeysView({
         {loading ? (
           <div className="hosts-empty">Scanning ~/.ssh and ~/.ssh/config keys…</div>
         ) : keys.length === 0 ? (
-          <div className="hosts-empty">
-            No SSH keys found in <code>~/.ssh</code> — click <strong>Generate Key</strong> to create an Ed25519 key pair.
+          <div className="ops-empty-card">
+            <LuKeyRound size={28} />
+            <h3>No SSH keys found</h3>
+            <p>
+              No private keys were discovered in <code>~/.ssh</code> or your SSH config. Generate a fresh Ed25519 key pair to get started.
+            </p>
+            <button
+              type="button"
+              className="hosts-tool-btn primary"
+              onClick={() => onOpenGenerate?.()}
+            >
+              <LuPlus size={14} /> Generate Key
+            </button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="hosts-empty">No SSH keys match your search.</div>

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { pickIdentityFile } from './pickIdentityFile.js';
 import { IdentityFileField } from './IdentityFileField.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
+import { TagChipInput } from './HostTagsUI.jsx';
+import { normalizeTagList } from './hostTags.js';
 
 export function Modal({ title, onClose, children, wide = false, footer = null }) {
   return (
@@ -38,8 +40,8 @@ function useHostFormState(initial, initialMeta = null) {
   );
   const [group, setGroup] = useState(initialMeta?.group || '');
   const [env, setEnv] = useState(initialMeta?.env || '');
-  const [tagsText, setTagsText] = useState(
-    Array.isArray(initialMeta?.tags) ? initialMeta.tags.join(', ') : ''
+  const [tags, setTags] = useState(() =>
+    normalizeTagList([...(initialMeta?.group ? [initialMeta.group] : []), ...(initialMeta?.tags || [])])
   );
   const [favorite, setFavorite] = useState(Boolean(initialMeta?.favorite));
   const [saving, setSaving] = useState(false);
@@ -55,7 +57,9 @@ function useHostFormState(initial, initialMeta = null) {
     setAuth(initial?.auth === 'password' ? 'password' : 'key');
     setGroup(initialMeta?.group || '');
     setEnv(initialMeta?.env || '');
-    setTagsText(Array.isArray(initialMeta?.tags) ? initialMeta.tags.join(', ') : '');
+    setTags(
+      normalizeTagList([...(initialMeta?.group ? [initialMeta.group] : []), ...(initialMeta?.tags || [])])
+    );
     setFavorite(Boolean(initialMeta?.favorite));
     setError(null);
   }, [
@@ -89,8 +93,8 @@ function useHostFormState(initial, initialMeta = null) {
     setGroup,
     env,
     setEnv,
-    tagsText,
-    setTagsText,
+    tags,
+    setTags,
     favorite,
     setFavorite,
     saving,
@@ -137,11 +141,12 @@ function HostFormFields({
   setGroup,
   env,
   setEnv,
-  tagsText,
-  setTagsText,
+  tags,
+  setTags,
   favorite,
   setFavorite,
   availableGroups = [],
+  availableTags = [],
   saving,
   picking,
   browseIdentity,
@@ -211,20 +216,15 @@ function HostFormFields({
         />
       )}
       <div className="host-meta-divider">Organization &amp; Safety</div>
-      <label>
-        <span>Group / Folder</span>
-        <input
-          value={group}
-          onChange={(e) => setGroup(e.target.value)}
-          placeholder="e.g. Production, Staging, Client A"
-          list="dockterm-host-groups"
+      <div className="dt-tag-form-field">
+        <span className="dt-tag-form-label">Groups</span>
+        <TagChipInput
+          value={tags}
+          onChange={setTags}
+          suggestions={availableTags}
+          placeholder="Add group (Enter or comma)…"
         />
-        <datalist id="dockterm-host-groups">
-          {availableGroups.map((g) => (
-            <option key={g} value={g} />
-          ))}
-        </datalist>
-      </label>
+      </div>
       <label>
         <span>Environment badge</span>
         <select
@@ -237,14 +237,6 @@ function HostFormFields({
           <option value="staging">Staging (Amber accent)</option>
           <option value="dev">Development (Green accent)</option>
         </select>
-      </label>
-      <label>
-        <span>Tags (comma-separated)</span>
-        <input
-          value={tagsText}
-          onChange={(e) => setTagsText(e.target.value)}
-          placeholder="api, eu-west, docker"
-        />
       </label>
       <label className="check-row">
         <input
@@ -264,6 +256,7 @@ export function HostDetailPanel({
   initial,
   initialMeta = null,
   availableGroups = [],
+  availableTags = [],
   titleOverride,
   onClose,
   onSaved,
@@ -308,14 +301,10 @@ export function HostDetailPanel({
         },
       });
       const savedAlias = data.host?.alias || form.alias.trim();
-      const tags = form.tagsText
-        .split(',')
-        .map((t) => t.trim())
-        .filter(Boolean);
       await onSaveMeta?.(savedAlias, {
-        group: form.group.trim(),
+        group: '',
         env: form.env,
-        tags,
+        tags: normalizeTagList(form.tags),
         favorite: form.favorite,
       });
       onSaved?.(data.hosts || [], data.host || null, { connect });
@@ -425,6 +414,7 @@ export function HostDetailPanel({
               <HostFormFields
                 {...form}
                 availableGroups={availableGroups}
+                availableTags={availableTags}
                 browseIdentity={browseIdentity}
               />
               <div className="side-form-actions">

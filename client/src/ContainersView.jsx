@@ -17,6 +17,7 @@ import {
   LuX,
 } from 'react-icons/lu';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
+import { HostSelect } from './HostTagsUI.jsx';
 
 function openExternalUrl(url) {
   const target = String(url || '').trim();
@@ -278,29 +279,26 @@ export function ContainersView({
             <span>Containers</span>
           </div>
 
-          <select
-            className="ops-select"
+          <HostSelect
             value={hostAlias}
-            onChange={(e) => {
-              const next = e.target.value;
+            onChange={(next) => {
               setHostAlias(next);
               setInspected(null);
               if (next) setTab('docker');
             }}
-            aria-label="Container host target"
-          >
-            <option value="">Local Machine</option>
-            {sortedHosts.length > 0 && (
-              <optgroup label="Remote SSH Hosts (Docker)">
-                {sortedHosts.map((h) => (
-                  <option key={h.alias} value={h.sshAlias || h.alias}>
-                    {h.alias}
-                    {h.hostName ? ` (${h.hostName})` : ''}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+            hosts={sortedHosts}
+            hostMeta={hostMeta}
+            valueKey="sshAlias"
+            compact
+            extraTopOptions={[
+              {
+                value: '',
+                label: 'Local Machine',
+                sub: 'Local Docker & Kubernetes',
+              },
+            ]}
+            ariaLabel="Container host target"
+          />
 
           {hostAlias && (
             <button
@@ -349,8 +347,8 @@ export function ContainersView({
               type="search"
               placeholder={
                 tab === 'docker'
-                  ? 'Filter name, image, port, compose…'
-                  : 'Filter pod, namespace, container…'
+                  ? 'Filter name, image, port…'
+                  : 'Filter pod, namespace…'
               }
               value={query}
               onChange={(e) => setQuery(e.target.value)}

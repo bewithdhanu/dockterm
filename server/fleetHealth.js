@@ -1,8 +1,4 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-import { withSshBatchSession } from './sshSessionIdentity.js';
-
-const execFileAsync = promisify(execFile);
+import { execFileWithInput, withSshBatchSession } from './sshSessionIdentity.js';
 
 /**
  * Lightweight, POSIX-compatible single-shot remote probe script.
@@ -83,19 +79,19 @@ function parseProbeOutput(stdout) {
   };
 }
 
-async function probeSingleHost(alias, { useTailscale = false, timeoutMs = 8000 } = {}) {
+async function probeSingleHost(alias, { useTailscale = false, timeoutMs = 12000 } = {}) {
   const started = Date.now();
   try {
     const stdout = await withSshBatchSession(
       alias,
       async ({ target, sshBin, identityArgs }) => {
-        const { stdout: out } = await execFileAsync(
+        const { stdout: out } = await execFileWithInput(
           sshBin,
           [
             '-o',
             'BatchMode=yes',
             '-o',
-            'ConnectTimeout=6',
+            'ConnectTimeout=8',
             '-o',
             'StrictHostKeyChecking=accept-new',
             ...identityArgs,
@@ -120,8 +116,12 @@ async function probeSingleHost(alias, { useTailscale = false, timeoutMs = 8000 }
       ...parseProbeOutput(stdout),
     };
   } catch (err) {
-    const raw = String(err?.stderr || err?.message || 'Probe failed').trim();
-    const firstLine = raw.split(/\r?\n/).filter(Boolean).slice(-2).join(' · ').slice(0, 220);
+    const raw = String(err?.message || err?.stderr || 'Probe failed').trim();
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^Warning: Permanently added /i.test(l));
+    const firstLine = (lines.length ? lines : [raw]).slice(-2).join(' · ').slice(0, 220);
     return {
       alias,
       ok: false,

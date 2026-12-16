@@ -1,9 +1,5 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-import { withSshBatchSession } from './sshSessionIdentity.js';
+import { execFileWithInput, withSshBatchSession } from './sshSessionIdentity.js';
 import { REMOTE_SUDO_SETUP } from './sudo.js';
-
-const execFileAsync = promisify(execFile);
 
 /**
  * Zero-agent Remote Ops Inspector:
@@ -27,7 +23,7 @@ async function runRemoteScript(alias, script, { useTailscale = false, timeout = 
   return withSshBatchSession(
     alias,
     async ({ target, sshBin, identityArgs }) => {
-      const { stdout, stderr } = await execFileAsync(
+      const { stdout, stderr } = await execFileWithInput(
         sshBin,
         [
           '-o',

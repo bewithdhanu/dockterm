@@ -12,6 +12,7 @@ import {
   LuTrash2,
 } from 'react-icons/lu';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
+import { HostSelect } from './HostTagsUI.jsx';
 
 export const TUNNELS_UPDATE_EVENT = 'dockterm:tunnels-update';
 
@@ -42,6 +43,7 @@ export function TunnelDetailPanel({
   mode = 'add',
   initial = null,
   hosts = [],
+  hostMeta = {},
   onClose,
   onSaved,
   onDelete,
@@ -224,17 +226,17 @@ export function TunnelDetailPanel({
               />
             </label>
 
-            <label>
-              <span>SSH Host</span>
+            <div className="dt-tag-form-field">
+              <span className="dt-tag-form-label">SSH Host</span>
               {hostOptions.length > 0 ? (
-                <select value={alias} onChange={(e) => setAlias(e.target.value)} required>
-                  {hostOptions.map((h) => (
-                    <option key={h.alias} value={h.alias}>
-                      {h.alias}
-                      {h.hostName && h.hostName !== h.alias ? ` (${h.hostName})` : ''}
-                    </option>
-                  ))}
-                </select>
+                <HostSelect
+                  value={alias}
+                  onChange={setAlias}
+                  hosts={hostOptions}
+                  hostMeta={hostMeta}
+                  placeholder="Select SSH host…"
+                  ariaLabel="SSH Host"
+                />
               ) : (
                 <input
                   value={alias}
@@ -243,7 +245,7 @@ export function TunnelDetailPanel({
                   required
                 />
               )}
-            </label>
+            </div>
 
             <label>
               <span>Forward Type</span>
@@ -588,8 +590,19 @@ export function TunnelsView({
 
       <div className="tunnels-grid-wrap">
         {tunnels.length === 0 ? (
-          <div className="hosts-empty">
-            No saved port forwards yet — click <strong>New Tunnel</strong> to forward a remote database, dashboard, or SOCKS5 proxy.
+          <div className="ops-empty-card">
+            <LuArrowRightLeft size={28} />
+            <h3>No port forwards yet</h3>
+            <p>
+              Forward a remote database, internal dashboard, or SOCKS5 proxy over SSH with automatic keepalive.
+            </p>
+            <button
+              type="button"
+              className="hosts-tool-btn primary"
+              onClick={() => onOpenNew?.()}
+            >
+              <LuPlus size={14} /> New Tunnel
+            </button>
           </div>
         ) : filtered.length === 0 ? (
           <div className="hosts-empty">No port forwards match your filter.</div>

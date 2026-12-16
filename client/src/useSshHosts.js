@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collectAllTags, hostMatchesTags } from './hostTags.js';
 
 const SORT_KEY = 'web-terminal.ssh-sort';
 const RECENT_KEY = 'web-terminal.ssh-recent';
@@ -104,6 +105,22 @@ export function useSshHosts() {
     return data;
   }, []);
 
+  const bulkUpdateTags = useCallback(async ({ aliases, addTags = [], removeTags = [], replaceTags = null }) => {
+    const res = await fetch('/api/host-meta/bulk-tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ aliases, addTags, removeTags, replaceTags }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    if (data.all) setHostMetaState(data.all);
+    return data;
+  }, []);
+
+  const allTags = useMemo(() => collectAllTags(hosts, hostMeta), [hosts, hostMeta]);
+
   const toggleFavorite = useCallback(
     async (alias) => {
       const cur = hostMeta[alias]?.favorite || false;
@@ -176,7 +193,10 @@ export function useSshHosts() {
   }, []);
 
   const filterSort = useCallback(
-    (query, { groupFilter = '', envFilter = '', favoritesOnly = false } = {}) => {
+    (
+      query,
+      { groupFilter = '', envFilter = '', favoritesOnly = false, tagFilters = [] } = {}
+    ) => {
       const q = String(query || '')
         .trim()
         .toLowerCase();
@@ -185,6 +205,9 @@ export function useSshHosts() {
         if (favoritesOnly && !meta.favorite) return false;
         if (groupFilter && meta.group !== groupFilter) return false;
         if (envFilter && meta.env !== envFilter) return false;
+        if (tagFilters.length > 0 && !hostMatchesTags(h, hostMeta, tagFilters, 'all')) {
+          return false;
+        }
         if (!q) return true;
         return (
           h.alias.toLowerCase().includes(q) ||
@@ -256,8 +279,10 @@ export function useSshHosts() {
     hostMeta,
     getHostMeta,
     saveHostMeta,
+    bulkUpdateTags,
     toggleFavorite,
     groups,
+    allTags,
     reloadMeta: loadMeta,
   };
 }

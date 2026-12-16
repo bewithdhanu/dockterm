@@ -1,16 +1,20 @@
 import { useMemo, useState } from 'react';
-import { LuCheck, LuCopy, LuPlay, LuX } from 'react-icons/lu';
+import { LuCheck, LuCopy, LuFolder, LuPlay, LuX } from 'react-icons/lu';
 import { Modal } from './SshModals.jsx';
 import { extractSnippetVars, renderSnippetCommand } from './snippetVars.js';
+import { collectAllTags, hostHasTag } from './hostTags.js';
+import { TagPill } from './HostTagsUI.jsx';
 
 export function MultiRunModal({
   hosts = [],
+  hostMeta = {},
   initialSelectedAliases = [],
   snippets = [],
   initialCommand = '',
   onClose,
 }) {
   const [selected, setSelected] = useState(() => new Set(initialSelectedAliases));
+  const [tagFilter, setTagFilter] = useState('');
   const [command, setCommand] = useState(initialCommand || '');
   const [useTailscale, setUseTailscale] = useState(false);
   const [varValues, setVarValues] = useState({});
@@ -24,6 +28,26 @@ export function MultiRunModal({
     () => renderSnippetCommand(command, varValues),
     [command, varValues]
   );
+
+  const allTags = useMemo(() => collectAllTags(hosts, hostMeta), [hosts, hostMeta]);
+  const visibleHosts = useMemo(
+    () => (tagFilter ? hosts.filter((h) => hostHasTag(h, hostMeta, tagFilter)) : hosts),
+    [hosts, hostMeta, tagFilter]
+  );
+
+  const toggleTagHosts = (tag) => {
+    const matching = hosts.filter((h) => hostHasTag(h, hostMeta, tag)).map((h) => h.alias);
+    if (!matching.length) return;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      const allIn = matching.every((a) => next.has(a));
+      for (const a of matching) {
+        if (allIn) next.delete(a);
+        else next.add(a);
+      }
+      return next;
+    });
+  };
 
   const toggleAlias = (alias) => {
     setSelected((prev) => {
@@ -91,8 +115,43 @@ export function MultiRunModal({
       <form className="multi-run-form" onSubmit={runAll}>
         {error && <div className="form-error">{error}</div>}
 
+        {allTags.length > 0 && (
+          <div className="multi-run-tags">
+            <span className="ops-tag-ribbon-label">
+              <LuFolder size={11} /> Select by group:
+            </span>
+            {allTags.map((t) => {
+              const matching = hosts.filter((h) => hostHasTag(h, hostMeta, t.tag));
+              const allIn = matching.length > 0 && matching.every((h) => selected.has(h.alias));
+              return (
+                <TagPill
+                  key={t.tag}
+                  tag={t.tag}
+                  count={t.count}
+                  size="xs"
+                  active={allIn}
+                  onClick={() => {
+                    toggleTagHosts(t.tag);
+                    setTagFilter((cur) => (cur === t.tag ? '' : t.tag));
+                  }}
+                  title={allIn ? `Deselect all ${t.tag} hosts` : `Select all ${t.tag} hosts`}
+                />
+              );
+            })}
+            {tagFilter && (
+              <button
+                type="button"
+                className="logs-clear-link"
+                onClick={() => setTagFilter('')}
+              >
+                Show all
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="multi-run-hosts">
-          {hosts.map((h) => {
+          {visibleHosts.map((h) => {
             const active = selected.has(h.alias);
             return (
               <button

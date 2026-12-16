@@ -2501,6 +2501,7 @@ export default function App() {
               <FleetView
                 hosts={hostsApi.hosts}
                 hostMeta={hostsApi.hostMeta}
+                onSaveHostMeta={hostsApi.saveHostMeta}
                 onConnectHost={connectSsh}
                 onOpenSftpHost={openSftpForHost}
                 onOpenLogsForHost={(alias) => {
@@ -2711,6 +2712,7 @@ export default function App() {
                   : null
             }
             availableGroups={hostsApi.groups || []}
+            availableTags={hostsApi.allTags || []}
             onSaveMeta={hostsApi.saveHostMeta}
             titleOverride={
               hostDetail.mode === 'duplicate'
@@ -2840,6 +2842,7 @@ export default function App() {
                 tunnelDetail.mode === 'edit' ? tunnelDetail.tunnel : null
               }
               hosts={hostsApi.hosts}
+              hostMeta={hostsApi.hostMeta}
               onClose={() => setTunnelDetail(null)}
               onSaved={(nextTunnels) => {
                 if (Array.isArray(nextTunnels)) setTunnels(nextTunnels);
@@ -2879,6 +2882,7 @@ export default function App() {
               mode={keyDetail.mode}
               sshKey={keyDetail.mode === 'view' ? keyDetail.sshKey : null}
               hosts={hostsApi.hosts}
+              hostMeta={hostsApi.hostMeta}
               onClose={() => setKeyDetail(null)}
               onKeysUpdated={(nextKeys) => {
                 if (!Array.isArray(nextKeys)) return;
@@ -3013,6 +3017,7 @@ export default function App() {
       {multiRunState && (
         <MultiRunModal
           hosts={hostsApi.hosts}
+          hostMeta={hostsApi.hostMeta}
           initialSelectedAliases={multiRunState.aliases}
           snippets={allSnippets}
           initialCommand={multiRunState.command}

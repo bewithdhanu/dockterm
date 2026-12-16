@@ -8,6 +8,7 @@ import {
   LuCheck,
   LuCode,
   LuCopy,
+  LuFolder,
   LuFolderSync,
   LuLayoutGrid,
   LuList,
@@ -15,11 +16,14 @@ import {
   LuScrollText,
   LuSearch,
   LuServer,
+  LuTag,
   LuTerminal,
   LuX,
 } from 'react-icons/lu';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
 import { openInExternalEditor, useInstalledEditors } from './externalEditors.js';
+import { collectAllTags, getHostTags, hostHasTag } from './hostTags.js';
+import { TagEditorModal, TagPill } from './HostTagsUI.jsx';
 
 function formatUptime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '—';
@@ -90,6 +94,7 @@ let cachedFleetState = {
 export function FleetView({
   hosts = [],
   hostMeta = {},
+  onSaveHostMeta = null,
   onConnectHost,
   onOpenSftpHost,
   onOpenLogsForHost,
@@ -119,6 +124,7 @@ export function FleetView({
   const [selectedSet, setSelectedSet] = useState(() => new Set());
   const [error, setError] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
+  const [tagModalAlias, setTagModalAlias] = useState(null);
   const [, setTick] = useState(0);
   const editors = useInstalledEditors();
 
@@ -138,7 +144,7 @@ export function FleetView({
     }
   };
 
-  // Discover distinct custom groups from hostMeta
+  // Discover distinct custom groups & tags from hostMeta
   const groups = useMemo(() => {
     const set = new Set();
     for (const h of hosts) {
@@ -148,17 +154,21 @@ export function FleetView({
     return [...set].sort((a, b) => a.localeCompare(b));
   }, [hosts, hostMeta]);
 
+  const allTags = useMemo(() => collectAllTags(hosts, hostMeta), [hosts, hostMeta]);
+
   const scopedHosts = useMemo(() => {
     const q = query.trim().toLowerCase();
     return hosts.filter((h) => {
       const meta = hostMeta[h.alias] || {};
+      const hTags = getHostTags(h, hostMeta);
       if (scope === 'favorites' && !meta.favorite) return false;
       if (scope === 'prod' && meta.env !== 'prod') return false;
       if (scope === 'staging' && meta.env !== 'staging') return false;
       if (scope === 'dev' && meta.env !== 'dev') return false;
       if (scope.startsWith('group:') && meta.group !== scope.slice(6)) return false;
+      if (scope.startsWith('tag:') && !hostHasTag(h, hostMeta, scope.slice(4))) return false;
       if (!q) return true;
-      return `${h.alias} ${h.hostName || ''} ${h.user || ''} ${meta.group || ''} ${meta.env || ''}`
+      return `${h.alias} ${h.hostName || ''} ${h.user || ''} ${meta.group || ''} ${meta.env || ''} ${hTags.join(' ')}`
         .toLowerCase()
         .includes(q);
     });
@@ -375,11 +385,11 @@ export function FleetView({
             <option value="dev">
               Dev ({hosts.filter((h) => hostMeta[h.alias]?.env === 'dev').length})
             </option>
-            {groups.length > 0 && (
+            {allTags.length > 0 && (
               <optgroup label="Groups">
-                {groups.map((g) => (
-                  <option key={g} value={`group:${g}`}>
-                    {g} ({hosts.filter((h) => hostMeta[h.alias]?.group === g).length})
+                {allTags.map((t) => (
+                  <option key={t.tag} value={`tag:${t.tag}`}>
+                    {t.tag} ({t.count})
                   </option>
                 ))}
               </optgroup>
@@ -493,6 +503,40 @@ export function FleetView({
         </div>
       </div>
 
+      {allTags.length > 0 && (
+        <div className="ops-tag-ribbon" role="toolbar" aria-label="Filter fleet by group">
+          <span className="ops-tag-ribbon-label">
+            <LuFolder size={11} /> Groups
+          </span>
+          <button
+            type="button"
+            className={`dt-tag-pill size-xs clickable ${scope === 'all' ? 'active-neutral' : 'neutral'}`}
+            onClick={() => {
+              setScope('all');
+              setSelectedSet(new Set());
+            }}
+          >
+            All
+          </button>
+          {allTags.map((t) => {
+            const active = scope === `tag:${t.tag}`;
+            return (
+              <TagPill
+                key={t.tag}
+                tag={t.tag}
+                count={t.count}
+                size="xs"
+                active={active}
+                onClick={() => {
+                  setScope(active ? 'all' : `tag:${t.tag}`);
+                  setSelectedSet(new Set());
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
+
       {error && (
         <div className="form-error ops-inline-error">
           <span>{error}</span>
@@ -603,9 +647,20 @@ export function FleetView({
                                     {meta.env.toUpperCase()}
                                   </span>
                                 ) : null}
-                                {meta.group ? (
-                                  <span className="ops-group-tag">{meta.group}</span>
-                                ) : null}
+                                {getHostTags(host, hostMeta)
+                                  .slice(0, 2)
+                                  .map((t) => (
+                                    <TagPill
+                                      key={t}
+                                      tag={t}
+                                      size="xs"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setScope(`tag:${t}`);
+                                        setSelectedSet(new Set());
+                                      }}
+                                    />
+                                  ))}
                               </div>
                               <div className="ops-host-sub">
                                 {host.user ? `${host.user}@` : ''}
@@ -1127,12 +1182,23 @@ export function FleetView({
                           <strong>{inspectedRes.dockerRunning} containers</strong>
                         </div>
                       )}
-                      {inspectedMeta.group && (
-                        <div className="ops-kv">
-                          <span>Group</span>
-                          <strong>{inspectedMeta.group}</strong>
+                      <div className="ops-kv">
+                        <span>Groups</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                          {getHostTags(inspectedHost, hostMeta).map((t) => (
+                            <TagPill key={t} tag={t} size="xs" />
+                          ))}
+                          {onSaveHostMeta && (
+                            <button
+                              type="button"
+                              className="ops-copy-btn"
+                              onClick={() => setTagModalAlias(inspectedHost.alias)}
+                            >
+                              <LuFolder size={10} /> {getHostTags(inspectedHost, hostMeta).length ? 'Edit' : 'Add'}
+                            </button>
+                          )}
                         </div>
-                      )}
+                      </div>
                       <div className="ops-kv">
                         <span>Sampled</span>
                         <strong>{formatAgo(inspectedRes.checkedAt)}</strong>
@@ -1145,6 +1211,17 @@ export function FleetView({
           </aside>
         )}
       </div>
+      {tagModalAlias && (
+        <TagEditorModal
+          aliases={[tagModalAlias]}
+          hostMeta={hostMeta}
+          allTags={allTags}
+          onSaveSingle={(alias, nextTags) =>
+            onSaveHostMeta?.(alias, { group: '', tags: nextTags })
+          }
+          onClose={() => setTagModalAlias(null)}
+        />
+      )}
     </div>
   );
 }

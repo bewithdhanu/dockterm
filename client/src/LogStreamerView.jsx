@@ -8,6 +8,7 @@ import {
   LuDownload,
   LuEye,
   LuEyeOff,
+  LuFolder,
   LuHistory,
   LuPanelLeftClose,
   LuPanelLeftOpen,
@@ -17,11 +18,13 @@ import {
   LuScrollText,
   LuSearch,
   LuSquare,
+  LuTag,
   LuTrash2,
   LuWrapText,
   LuX,
 } from 'react-icons/lu';
 import { TailscaleIcon } from './TailscaleIcon.jsx';
+import { collectAllTags, getHostTags, hostHasTag } from './hostTags.js';
 
 export const LOG_STREAM_EVENT = 'dockterm:log-stream-msg';
 const LOG_HISTORY_EVENT = 'dockterm:logs-history-changed';
@@ -303,7 +306,7 @@ export function LogStreamerView({
   const [selected, setSelected] = useState(() => new Set(seed.aliases || []));
   const [mutedHosts, setMutedHosts] = useState(() => new Set());
   const [hostQuery, setHostQuery] = useState('');
-  const [hostScope, setHostScope] = useState('all'); // 'all' | 'favorites' | 'selected'
+  const [hostTagFilter, setHostTagFilter] = useState('');
   const [source, setSource] = useState(seed.source || 'systemd');
   const [target, setTarget] = useState(seed.target ?? '');
   const [tailLines, setTailLines] = useState(Number(seed.tailLines) || 100);
@@ -637,15 +640,22 @@ export function LogStreamerView({
     return m;
   }, [selected]);
 
+  const allGroups = useMemo(
+    () =>
+      [...collectAllTags(hosts, hostMeta)].sort((a, b) =>
+        a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' })
+      ),
+    [hosts, hostMeta]
+  );
+
   const railHosts = useMemo(() => {
     const q = hostQuery.trim().toLowerCase();
     const list = hosts.filter((h) => {
-      const alias = h.sshAlias || h.alias;
       const meta = hostMeta[h.alias] || {};
-      if (hostScope === 'favorites' && !meta.favorite) return false;
-      if (hostScope === 'selected' && !selected.has(alias)) return false;
+      const hTags = getHostTags(h, hostMeta);
+      if (hostTagFilter && !hostHasTag(h, hostMeta, hostTagFilter)) return false;
       if (!q) return true;
-      return `${h.alias} ${h.hostName || ''} ${meta.group || ''} ${meta.env || ''}`
+      return `${h.alias} ${h.hostName || ''} ${meta.group || ''} ${meta.env || ''} ${hTags.join(' ')}`
         .toLowerCase()
         .includes(q);
     });
@@ -655,7 +665,18 @@ export function LogStreamerView({
       if (sa !== sb) return sa - sb;
       return a.alias.localeCompare(b.alias);
     });
-  }, [hosts, hostMeta, hostQuery, hostScope, selected]);
+  }, [hosts, hostMeta, hostQuery, hostTagFilter, selected]);
+
+  const selectAllVisibleRailHosts = () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const h of railHosts) {
+        if (next.size >= 12) break;
+        next.add(h.sshAlias || h.alias);
+      }
+      return next;
+    });
+  };
 
   const filterRegex = useMemo(() => {
     const q = filter.trim();
@@ -778,93 +799,103 @@ export function LogStreamerView({
             </button>
           )}
 
-          <div className="ops-search-inline logs-filter-box">
-            <LuSearch size={13} aria-hidden="true" />
-            <input
-              type="search"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter text or /regex/ (e.g. ERROR|502|timeout)…"
-            />
-          </div>
+          {(isTab || lines.length > 0) && (
+            <div className="ops-search-inline logs-filter-box">
+              <LuSearch size={13} aria-hidden="true" />
+              <input
+                type="search"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Filter text or /regex/ (e.g. ERROR|502|timeout)…"
+              />
+            </div>
+          )}
         </div>
 
         <div className="ops-topbar-right">
-          <div className="logs-level-seg" role="group" aria-label="Log severity">
-            {[
-              { id: 'all', label: 'All', count: levelCounts.all },
-              { id: 'error', label: 'Err', count: levelCounts.error, cls: 'danger' },
-              { id: 'warn', label: 'Warn', count: levelCounts.warn, cls: 'warn' },
-              { id: 'info', label: 'Info', count: levelCounts.info, cls: 'info' },
-            ].map((lvl) => (
+          {isTab || lines.length > 0 ? (
+            <>
+              <div className="logs-level-seg" role="group" aria-label="Log severity">
+                {[
+                  { id: 'all', label: 'All', count: levelCounts.all },
+                  { id: 'error', label: 'Err', count: levelCounts.error, cls: 'danger' },
+                  { id: 'warn', label: 'Warn', count: levelCounts.warn, cls: 'warn' },
+                  { id: 'info', label: 'Info', count: levelCounts.info, cls: 'info' },
+                ].map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    className={`logs-lvl-btn ${lvl.cls || ''} ${levelFilter === lvl.id ? 'active' : ''}`}
+                    onClick={() => setLevelFilter(lvl.id)}
+                  >
+                    <span>{lvl.label}</span>
+                    <strong>{lvl.count}</strong>
+                  </button>
+                ))}
+              </div>
+
+              <div className="ops-seg" role="group" aria-label="Stream layout">
+                <button
+                  type="button"
+                  className={layoutMode === 'unified' ? 'active' : ''}
+                  onClick={() => setLayoutMode('unified')}
+                  title="Unified timeline"
+                >
+                  <LuRows3 size={14} />
+                </button>
+                <button
+                  type="button"
+                  className={layoutMode === 'split' ? 'active' : ''}
+                  onClick={() => setLayoutMode('split')}
+                  title="Split columns by host (up to 4)"
+                >
+                  <LuColumns2 size={14} />
+                </button>
+              </div>
+
               <button
-                key={lvl.id}
                 type="button"
-                className={`logs-lvl-btn ${lvl.cls || ''} ${levelFilter === lvl.id ? 'active' : ''}`}
-                onClick={() => setLevelFilter(lvl.id)}
+                className={`ops-icon-btn ${wrapLines ? 'active' : ''}`}
+                onClick={() => setWrapLines((v) => !v)}
+                title="Toggle line wrap"
               >
-                <span>{lvl.label}</span>
-                <strong>{lvl.count}</strong>
+                <LuWrapText size={14} />
               </button>
-            ))}
-          </div>
-
-          <div className="ops-seg" role="group" aria-label="Stream layout">
-            <button
-              type="button"
-              className={layoutMode === 'unified' ? 'active' : ''}
-              onClick={() => setLayoutMode('unified')}
-              title="Unified timeline"
-            >
-              <LuRows3 size={14} />
-            </button>
-            <button
-              type="button"
-              className={layoutMode === 'split' ? 'active' : ''}
-              onClick={() => setLayoutMode('split')}
-              title="Split columns by host (up to 4)"
-            >
-              <LuColumns2 size={14} />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className={`ops-icon-btn ${wrapLines ? 'active' : ''}`}
-            onClick={() => setWrapLines((v) => !v)}
-            title="Toggle line wrap"
-          >
-            <LuWrapText size={14} />
-          </button>
-          <button
-            type="button"
-            className={`ops-icon-btn ${showTimestamps ? 'active' : ''}`}
-            onClick={() => setShowTimestamps((v) => !v)}
-            title="Toggle timestamps"
-          >
-            <LuClock size={14} />
-          </button>
-          <button
-            type="button"
-            className="ops-icon-btn"
-            disabled={lines.length === 0}
-            onClick={() => {
-              setLines([]);
-              setInspectedLine(null);
-            }}
-            title="Clear buffer"
-          >
-            <LuTrash2 size={14} />
-          </button>
-          <button
-            type="button"
-            className="ops-icon-btn"
-            disabled={filteredLines.length === 0}
-            onClick={exportLogs}
-            title="Export filtered logs (.log)"
-          >
-            <LuDownload size={14} />
-          </button>
+              <button
+                type="button"
+                className={`ops-icon-btn ${showTimestamps ? 'active' : ''}`}
+                onClick={() => setShowTimestamps((v) => !v)}
+                title="Toggle timestamps"
+              >
+                <LuClock size={14} />
+              </button>
+              <button
+                type="button"
+                className="ops-icon-btn"
+                disabled={lines.length === 0}
+                onClick={() => {
+                  setLines([]);
+                  setInspectedLine(null);
+                }}
+                title="Clear buffer"
+              >
+                <LuTrash2 size={14} />
+              </button>
+              <button
+                type="button"
+                className="ops-icon-btn"
+                disabled={filteredLines.length === 0}
+                onClick={exportLogs}
+                title="Export filtered logs (.log)"
+              >
+                <LuDownload size={14} />
+              </button>
+            </>
+          ) : (
+            <span className="logs-launcher-hint">
+              Pick a source &amp; hosts on the left, or reopen a recent stream
+            </span>
+          )}
         </div>
       </div>
 
@@ -966,45 +997,56 @@ export function LogStreamerView({
             <div className="logs-rail-hosts">
               <div className="logs-rail-hosts-head">
                 <span className="logs-rail-label">Hosts ({selected.size}/12)</span>
-                {selected.size > 0 && (
-                  <button
-                    type="button"
-                    className="logs-clear-link"
-                    onClick={() => {
-                      setSelected(new Set());
-                      setMutedHosts(new Set());
-                    }}
-                  >
-                    Clear
-                  </button>
-                )}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  {hostTagFilter && railHosts.length > 0 && (
+                    <button
+                      type="button"
+                      className="logs-clear-link"
+                      onClick={selectAllVisibleRailHosts}
+                      title={`Select all hosts in ${hostTagFilter}`}
+                    >
+                      Select all
+                    </button>
+                  )}
+                  {selected.size > 0 && (
+                    <button
+                      type="button"
+                      className="logs-clear-link"
+                      onClick={() => {
+                        setSelected(new Set());
+                        setMutedHosts(new Set());
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {allGroups.length > 0 && (
+                <select
+                  className="ops-select logs-rail-group-select"
+                  value={hostTagFilter}
+                  onChange={(e) => setHostTagFilter(e.target.value)}
+                  aria-label="Filter hosts by group"
+                >
+                  <option value="">All groups ({hosts.length})</option>
+                  {allGroups.map((g) => (
+                    <option key={g.tag} value={g.tag}>
+                      {g.tag} ({g.count})
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div className="ops-search-inline rail-search">
                 <LuSearch size={12} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder={`Search ${hosts.length} hosts…`}
+                  placeholder={`Search ${hosts.length} hosts or groups…`}
                   value={hostQuery}
                   onChange={(e) => setHostQuery(e.target.value)}
                 />
-              </div>
-
-              <div className="logs-scope-pills">
-                {[
-                  { id: 'all', label: 'All' },
-                  { id: 'favorites', label: 'Fav' },
-                  { id: 'selected', label: `Picked (${selected.size})` },
-                ].map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={hostScope === s.id ? 'active' : ''}
-                    onClick={() => setHostScope(s.id)}
-                  >
-                    {s.label}
-                  </button>
-                ))}
               </div>
 
               <div className="logs-rail-host-list">

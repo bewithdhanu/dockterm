@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { spawn } from 'child_process';
 import { randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 import { findSshHost, resolveSshConnectTarget } from './sshConfig.js';
@@ -274,6 +275,113 @@ export function getActiveSshControlSocket(alias, { useTailscale = false } = {}) 
     }
   }
   return null;
+}
+
+/**
+ * Async execFile with real stdin piping (Node's child_process.execFile ignores `input`).
+ * Rejects with an Error carrying `.code`, `.stdout`, `.stderr` on non-zero exit or timeout.
+ */
+export function execFileWithInput(
+  bin,
+  args = [],
+  { input = '', timeout = 15000, maxBuffer = 2 * 1024 * 1024, env = null } = {}
+) {
+  return new Promise((resolve, reject) => {
+    const childEnv = { ...(env || process.env) };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+
+    const child = spawn(bin, args, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: childEnv,
+      windowsHide: true,
+    });
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+
+    const finish = (err, out) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (err) reject(err);
+      else resolve(out);
+    };
+
+    const timer =
+      timeout > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            try {
+              child.kill('SIGTERM');
+            } catch {
+              /* ignore */
+            }
+            setTimeout(() => {
+              try {
+                if (child.exitCode === null) child.kill('SIGKILL');
+              } catch {
+                /* ignore */
+              }
+            }, 1500);
+          }, timeout)
+        : null;
+
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < maxBuffer) {
+        stdout += String(chunk);
+      }
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < maxBuffer) {
+        stderr += String(chunk);
+      }
+    });
+    child.stdin?.on('error', () => {
+      /* ignore EPIPE if remote exits early */
+    });
+    child.on('error', (err) => {
+      err.stdout = stdout;
+      err.stderr = stderr;
+      finish(err);
+    });
+    child.on('close', (code, signal) => {
+      if (timedOut) {
+        const err = new Error(`Command timed out after ${Math.round(timeout / 1000)}s`);
+        err.code = code ?? 124;
+        err.signal = signal;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finish(err);
+        return;
+      }
+      if (code !== 0) {
+        const cleanErrLines = stderr
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !/^Warning: Permanently added /i.test(l));
+        const err = new Error(
+          cleanErrLines.slice(-2).join(' · ') ||
+            stderr.trim() ||
+            `Process exited with code ${code ?? 'unknown'}`
+        );
+        err.code = code ?? 1;
+        err.signal = signal;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        finish(err);
+        return;
+      }
+      finish(null, { stdout, stderr });
+    });
+
+    if (input != null && input !== '') {
+      child.stdin?.end(String(input));
+    } else {
+      child.stdin?.end();
+    }
+  });
 }
 
 export async function withSshBatchSession(

@@ -65,6 +65,7 @@ import {
   setHostMeta,
   renameHostMeta,
   deleteHostMeta,
+  bulkUpdateHostTags,
 } from './hostMeta.js';
 import {
   listTunnels,
@@ -385,6 +386,15 @@ app.put('/api/host-meta/:alias', (req, res) => {
   try {
     const alias = decodeURIComponent(req.params.alias);
     const result = setHostMeta(alias, req.body || {});
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(400).json({ ok: false, error: message });
+  }
+});
+app.post('/api/host-meta/bulk-tags', (req, res) => {
+  try {
+    const result = bulkUpdateHostTags(req.body || {});
     res.json({ ok: true, ...result });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -1,8 +1,4 @@
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-import { withSshBatchSession } from './sshSessionIdentity.js';
-
-const execFileAsync = promisify(execFile);
+import { execFileWithInput, withSshBatchSession } from './sshSessionIdentity.js';
 
 /**
  * Run a command or snippet across multiple SSH hosts in parallel
@@ -19,7 +15,7 @@ async function runSingleHost(alias, command, { useTailscale = false, timeoutMs =
       alias,
       async ({ target, sshBin, identityArgs }) => {
         try {
-          const { stdout, stderr } = await execFileAsync(
+          const { stdout, stderr } = await execFileWithInput(
             sshBin,
             [
               '-o',

@@ -114,3 +114,48 @@ export function deleteHostMeta(alias) {
   delete all[key];
   return writeAllHostMeta(all);
 }
+
+/**
+ * Atomically add, remove, or replace tags across one or more SSH hosts.
+ */
+export function bulkUpdateHostTags({
+  aliases = [],
+  addTags = [],
+  removeTags = [],
+  replaceTags = null,
+} = {}) {
+  const keys = [
+    ...new Set(
+      (Array.isArray(aliases) ? aliases : [])
+        .map((a) => String(a || '').trim())
+        .filter(Boolean)
+    ),
+  ];
+  if (!keys.length) throw new Error('At least one host alias is required');
+
+  const cleanList = (arr) =>
+    (Array.isArray(arr) ? arr : [])
+      .map((t) => String(t || '').trim().slice(0, 32))
+      .filter(Boolean);
+
+  const toAdd = cleanList(addTags);
+  const toRemove = new Set(cleanList(removeTags).map((t) => t.toLowerCase()));
+  const replace = Array.isArray(replaceTags) ? cleanList(replaceTags) : null;
+
+  const all = readAllHostMeta();
+  for (const key of keys) {
+    const prev = all[key] || { favorite: false, group: '', env: '', tags: [] };
+    let nextTags;
+    if (replace !== null) {
+      nextTags = replace;
+    } else {
+      const kept = (prev.tags || []).filter((t) => !toRemove.has(t.toLowerCase()));
+      nextTags = [...kept, ...toAdd];
+    }
+    const merged = normalizeEntry({ ...prev, tags: nextTags });
+    if (merged) all[key] = merged;
+    else delete all[key];
+  }
+  writeAllHostMeta(all);
+  return { count: keys.length, all };
+}

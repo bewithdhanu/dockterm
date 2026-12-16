@@ -47,6 +47,8 @@ import {
   openInExternalEditor,
   useInstalledEditors,
 } from './externalEditors.js';
+import { getHostTags } from './hostTags.js';
+import { TagPill } from './HostTagsUI.jsx';
 
 export const SFTP_TRANSFER_EVENT = 'dockterm:sftp-transfer';
 export const SFTP_LOCAL_EDITS_EVENT = 'dockterm:sftp-local-edits';
@@ -408,6 +410,7 @@ function SftpPane({
   const [session, setSession] = useState(null); // { sessionId, alias, hostName, username, useTailscale, homeDir }
   const [connecting, setConnecting] = useState(false);
   const [hostQuery, setHostQuery] = useState('');
+  const [hostTagFilter, setHostTagFilter] = useState('');
   const [pickerSource, setPickerSource] = useState('ssh'); // 'ssh' | 'docker'
   const [dockerContainers, setDockerContainers] = useState([]);
   const [dockerLoading, setDockerLoading] = useState(false);
@@ -674,7 +677,9 @@ function SftpPane({
 
   const filteredHosts = useMemo(() => {
     if (hostsApi?.filterSort) {
-      return hostsApi.filterSort(hostQuery);
+      return hostsApi.filterSort(hostQuery, {
+        tagFilters: hostTagFilter ? [hostTagFilter] : [],
+      });
     }
     const raw = hostsApi?.hosts || [];
     const q = hostQuery.trim().toLowerCase();
@@ -683,7 +688,7 @@ function SftpPane({
       const hay = `${h.alias} ${h.hostName || ''} ${h.user || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [hostsApi, hostQuery]);
+  }, [hostsApi, hostQuery, hostTagFilter]);
 
   const selectedItems = useMemo(
     () => visibleEntries.filter((e) => selectedPaths.has(e.path)),
@@ -1139,7 +1144,7 @@ function SftpPane({
                 <LuSearch size={13} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder={pickerSource === 'docker' ? 'Filter Docker containers…' : 'Filter SSH hosts…'}
+                  placeholder={pickerSource === 'docker' ? 'Filter Docker containers…' : 'Filter SSH hosts or groups…'}
                   value={hostQuery}
                   onChange={(e) => setHostQuery(e.target.value)}
                 />
@@ -1153,6 +1158,30 @@ function SftpPane({
                 />
               )}
             </div>
+            {pickerSource === 'ssh' && (hostsApi?.allTags?.length || 0) > 0 && (
+              <div className="sftp-picker-tags">
+                <button
+                  type="button"
+                  className={`dt-tag-pill size-xs clickable ${!hostTagFilter ? 'active-neutral' : 'neutral'}`}
+                  onClick={() => setHostTagFilter('')}
+                >
+                  All
+                </button>
+                {hostsApi.allTags.map((t) => {
+                  const active = hostTagFilter.toLowerCase() === t.tag.toLowerCase();
+                  return (
+                    <TagPill
+                      key={t.tag}
+                      tag={t.tag}
+                      count={t.count}
+                      size="xs"
+                      active={active}
+                      onClick={() => setHostTagFilter(active ? '' : t.tag)}
+                    />
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {error && <div className="sftp-error-banner">{error}</div>}
@@ -1243,7 +1272,14 @@ function SftpPane({
               >
                 <LuServer size={14} className="sftp-host-row-icon" />
                 <div className="sftp-host-row-text">
-                  <div className="sftp-host-row-name">{host.alias}</div>
+                  <div className="sftp-host-row-name" style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                    <span>{host.alias}</span>
+                    {getHostTags(host, hostsApi?.hostMeta)
+                      .slice(0, 2)
+                      .map((t) => (
+                        <TagPill key={t} tag={t} size="xs" />
+                      ))}
+                  </div>
                   <div className="sftp-host-row-meta">
                     {[
                       host.user ? `${host.user}@${host.hostName}` : host.hostName,
@@ -1353,7 +1389,9 @@ function SftpPane({
               >
                 {crumbs.map((c, idx) => (
                   <span key={c.path} className="sftp-crumb-wrap">
-                    {idx > 0 && <span className="sftp-crumb-sep">/</span>}
+                    {idx > 0 && crumbs[idx - 1]?.label !== '/' && (
+                      <span className="sftp-crumb-sep">/</span>
+                    )}
                     <button
                       type="button"
                       className="sftp-crumb-btn"

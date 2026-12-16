@@ -1,8 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
-import { LuChevronDown, LuPlay, LuSearch, LuStar } from 'react-icons/lu';
+import {
+  LuChevronDown,
+  LuChevronRight,
+  LuFolder,
+  LuPlay,
+  LuSearch,
+  LuStar,
+} from 'react-icons/lu';
 import { HostOsBadge } from './HostOsBadge.jsx';
 import { SortDropdown } from './SortDropdown.jsx';
 import { TabContextMenu } from './TabContextMenu.jsx';
+import { TagEditorModal } from './HostTagsUI.jsx';
+import { hostHasTag, tagColor } from './hostTags.js';
 import { nextCopyAlias } from './useSshHosts.js';
 import { MarqueeBox, useMarqueeSelect } from './useMarqueeSelect.jsx';
 import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
@@ -39,15 +48,22 @@ export function HostsView({
     deleteHost,
     markRecent,
     hostMeta: hostMetaMap = {},
+    saveHostMeta,
+    bulkUpdateTags,
     toggleFavorite,
     groups = [],
+    allTags = [],
   } = hostsApi;
 
   const [query, setQuery] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
   const [envFilter, setEnvFilter] = useState('');
+  const [tagFilters, setTagFilters] = useState([]);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
+  const [allExpanded, setAllExpanded] = useState(true);
   const [ctxMenu, setCtxMenu] = useState(null);
+  const [tagModalAliases, setTagModalAliases] = useState(null);
   const editors = useInstalledEditors();
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
@@ -69,10 +85,45 @@ export function HostsView({
     [hostMetaMap]
   );
 
-  const list = useMemo(
-    () => filterSort(query, { groupFilter, envFilter, favoritesOnly }),
-    [filterSort, query, groupFilter, envFilter, favoritesOnly]
+  const alphaGroups = useMemo(
+    () =>
+      [...allTags].sort((a, b) =>
+        a.tag.localeCompare(b.tag, undefined, { sensitivity: 'base' })
+      ),
+    [allTags]
   );
+
+  const toggleGroupAccordion = (groupName) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupName)) next.delete(groupName);
+      else next.add(groupName);
+      return next;
+    });
+  };
+
+  const toggleTagFilter = (tag) => {
+    setTagFilters((prev) => {
+      const lower = tag.toLowerCase();
+      if (prev.some((t) => t.toLowerCase() === lower)) {
+        return prev.filter((t) => t.toLowerCase() !== lower);
+      }
+      return [tag];
+    });
+  };
+
+  const list = useMemo(
+    () => filterSort(query, { groupFilter, envFilter, favoritesOnly, tagFilters }),
+    [filterSort, query, groupFilter, envFilter, favoritesOnly, tagFilters]
+  );
+
+  const showGroupedOverview =
+    alphaGroups.length > 0 &&
+    !query.trim() &&
+    !favoritesOnly &&
+    !groupFilter &&
+    !envFilter &&
+    tagFilters.length === 0;
 
   const hostStatus = (alias) => {
     if (!hostStatuses) return null;
@@ -160,6 +211,14 @@ export function HostsView({
       void toggleFavorite?.(host.alias);
       return;
     }
+    if (actionId === 'edit-tags') {
+      const targets =
+        selectedIds.size > 1 && selectedIds.has(host.alias)
+          ? [...selectedIds]
+          : [host.alias];
+      setTagModalAliases(targets);
+      return;
+    }
     if (actionId === 'multi-run') {
       const targets = selectedIds.size > 1 && selectedIds.has(host.alias)
         ? [...selectedIds]
@@ -196,7 +255,7 @@ export function HostsView({
           />
           <input
             type="search"
-            placeholder="Find a host, group, tag, or ssh user@hostname…"
+            placeholder="Find a host, group, or ssh user@hostname…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -243,7 +302,7 @@ export function HostsView({
         <div className="hosts-toolbar-left">
           <button
             type="button"
-            className="hosts-tool-btn primary"
+            className="hosts-tool-btn"
             onClick={() => onOpenNewHost?.()}
           >
             New Host
@@ -278,14 +337,111 @@ export function HostsView({
           >
             Config
           </button>
-          {selectedIds.size >= 2 && onOpenMultiRun ? (
-            <div className="hosts-multi-bar">
+
+          {(hasFavorites ||
+            allTags.length > 0 ||
+            hasEnvs.prod ||
+            hasEnvs.staging ||
+            hasEnvs.dev) && (
+            <>
+              <span className="hosts-toolbar-divider" aria-hidden="true" />
               <button
                 type="button"
-                className="hosts-tool-btn primary"
-                onClick={() => onOpenMultiRun([...selectedIds])}
+                className={`hosts-tool-btn hosts-group-btn ${
+                  !favoritesOnly && !groupFilter && !envFilter && tagFilters.length === 0
+                    ? 'active'
+                    : ''
+                }`}
+                onClick={() => {
+                  setFavoritesOnly(false);
+                  setGroupFilter('');
+                  setEnvFilter('');
+                  setTagFilters([]);
+                }}
               >
-                <LuPlay size={12} aria-hidden="true" /> Run Snippet ({selectedIds.size})
+                All <span className="hosts-btn-count">{hosts.length}</span>
+              </button>
+              {hasFavorites && (
+                <button
+                  type="button"
+                  className={`hosts-tool-btn hosts-group-btn fav ${favoritesOnly ? 'active' : ''}`}
+                  onClick={() => setFavoritesOnly((v) => !v)}
+                >
+                  <LuStar size={12} /> Favorites
+                </button>
+              )}
+              {hasEnvs.prod && (
+                <button
+                  type="button"
+                  className={`hosts-tool-btn hosts-group-btn env-prod ${envFilter === 'prod' ? 'active' : ''}`}
+                  onClick={() => setEnvFilter((cur) => (cur === 'prod' ? '' : 'prod'))}
+                >
+                  Prod
+                </button>
+              )}
+              {hasEnvs.staging && (
+                <button
+                  type="button"
+                  className={`hosts-tool-btn hosts-group-btn env-staging ${envFilter === 'staging' ? 'active' : ''}`}
+                  onClick={() => setEnvFilter((cur) => (cur === 'staging' ? '' : 'staging'))}
+                >
+                  Staging
+                </button>
+              )}
+              {hasEnvs.dev && (
+                <button
+                  type="button"
+                  className={`hosts-tool-btn hosts-group-btn env-dev ${envFilter === 'dev' ? 'active' : ''}`}
+                  onClick={() => setEnvFilter((cur) => (cur === 'dev' ? '' : 'dev'))}
+                >
+                  Dev
+                </button>
+              )}
+              {alphaGroups.map((t) => {
+                const active = tagFilters.some((f) => f.toLowerCase() === t.tag.toLowerCase());
+                const c = tagColor(t.tag);
+                return (
+                  <button
+                    key={t.tag}
+                    type="button"
+                    className={`hosts-tool-btn hosts-group-btn ${active ? 'active' : ''}`}
+                    style={
+                      active
+                        ? { background: c, borderColor: c, color: '#0b1120' }
+                        : { borderColor: `${c}45` }
+                    }
+                    onClick={() => toggleTagFilter(t.tag)}
+                    title={active ? `Show all hosts` : `Show only ${t.tag} group`}
+                  >
+                    <span
+                      className="hosts-group-dot"
+                      style={{ background: active ? '#0b1120' : c }}
+                    />
+                    <span>{t.tag}</span>
+                    <span className="hosts-btn-count">{t.count}</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {selectedIds.size >= 2 ? (
+            <div className="hosts-multi-bar">
+              {onOpenMultiRun && (
+                <button
+                  type="button"
+                  className="hosts-tool-btn primary"
+                  onClick={() => onOpenMultiRun([...selectedIds])}
+                >
+                  <LuPlay size={12} aria-hidden="true" /> Run Snippet ({selectedIds.size})
+                </button>
+              )}
+              <button
+                type="button"
+                className="hosts-tool-btn"
+                onClick={() => setTagModalAliases([...selectedIds])}
+              >
+                <LuFolder size={12} aria-hidden="true" /> Group Selected ({selectedIds.size})
               </button>
               <button
                 type="button"
@@ -306,68 +462,6 @@ export function HostsView({
         </div>
       </div>
 
-      {(hasFavorites || groups.length > 0 || hasEnvs.prod || hasEnvs.staging || hasEnvs.dev) && (
-        <div className="hosts-filter-pills" role="toolbar" aria-label="Filter hosts">
-          <button
-            type="button"
-            className={`filter-pill ${!favoritesOnly && !groupFilter && !envFilter ? 'active' : ''}`}
-            onClick={() => {
-              setFavoritesOnly(false);
-              setGroupFilter('');
-              setEnvFilter('');
-            }}
-          >
-            All ({hosts.length})
-          </button>
-          {hasFavorites && (
-            <button
-              type="button"
-              className={`filter-pill fav ${favoritesOnly ? 'active' : ''}`}
-              onClick={() => setFavoritesOnly((v) => !v)}
-            >
-              <LuStar size={11} /> Favorites
-            </button>
-          )}
-          {hasEnvs.prod && (
-            <button
-              type="button"
-              className={`filter-pill env-prod ${envFilter === 'prod' ? 'active' : ''}`}
-              onClick={() => setEnvFilter((cur) => (cur === 'prod' ? '' : 'prod'))}
-            >
-              Prod
-            </button>
-          )}
-          {hasEnvs.staging && (
-            <button
-              type="button"
-              className={`filter-pill env-staging ${envFilter === 'staging' ? 'active' : ''}`}
-              onClick={() => setEnvFilter((cur) => (cur === 'staging' ? '' : 'staging'))}
-            >
-              Staging
-            </button>
-          )}
-          {hasEnvs.dev && (
-            <button
-              type="button"
-              className={`filter-pill env-dev ${envFilter === 'dev' ? 'active' : ''}`}
-              onClick={() => setEnvFilter((cur) => (cur === 'dev' ? '' : 'dev'))}
-            >
-              Dev
-            </button>
-          )}
-          {groups.map((g) => (
-            <button
-              key={g}
-              type="button"
-              className={`filter-pill ${groupFilter === g ? 'active' : ''}`}
-              onClick={() => setGroupFilter((cur) => (cur === g ? '' : g))}
-            >
-              {g}
-            </button>
-          ))}
-        </div>
-      )}
-
       <div className="hosts-grid-wrap" ref={gridWrapRef}>
         {loading && <div className="hosts-empty">Loading hosts…</div>}
         {!loading && error && (
@@ -380,123 +474,171 @@ export function HostsView({
               : 'No matches'}
           </div>
         )}
-        {!loading && !error && (
-          <div className="hosts-grid">
-            {list.map((host) => {
-              const status = hostStatus(host.sshAlias || host.alias);
-              const os = hostOs(host.sshAlias || host.alias);
-              const meta = hostMetaMap[host.alias] || {};
-              const selected =
-                selectedAlias === host.alias || selectedIds.has(host.alias);
-              const menuOpen = ctxMenu?.host?.alias === host.alias;
-              return (
-                <div
-                  key={host.alias}
-                  role="button"
-                  tabIndex={0}
-                  data-select-id={host.alias}
-                  className={`host-card ${status ? `status-${status}` : ''} ${
-                    meta.env ? `host-env-${meta.env}` : ''
-                  } ${selected ? 'selected marquee-selected' : ''} ${
-                    menuOpen ? 'menu-open' : ''
-                  }`}
-                  onClick={(e) => {
-                    if (e.metaKey || e.ctrlKey) {
-                      e.preventDefault();
-                      toggle(host.alias);
-                      return;
-                    }
-                    selectOnly(host.alias);
+        {!loading && !error && list.length > 0 && (() => {
+          const renderHostCard = (host, keyPrefix = '') => {
+            const status = hostStatus(host.sshAlias || host.alias);
+            const os = hostOs(host.sshAlias || host.alias);
+            const meta = hostMetaMap[host.alias] || {};
+            const selected =
+              selectedAlias === host.alias || selectedIds.has(host.alias);
+            const menuOpen = ctxMenu?.host?.alias === host.alias;
+            return (
+              <div
+                key={`${keyPrefix}${host.alias}`}
+                role="button"
+                tabIndex={0}
+                data-select-id={host.alias}
+                className={`host-card ${status ? `status-${status}` : ''} ${
+                  meta.env ? `host-env-${meta.env}` : ''
+                } ${selected ? 'selected marquee-selected' : ''} ${
+                  menuOpen ? 'menu-open' : ''
+                }`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey) {
+                    e.preventDefault();
+                    toggle(host.alias);
+                    return;
+                  }
+                  selectOnly(host.alias);
+                  connect(host);
+                }}
+                onContextMenu={(e) => openHostMenu(e, host)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
                     connect(host);
-                  }}
-                  onContextMenu={(e) => openHostMenu(e, host)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      connect(host);
-                    }
-                  }}
-                >
-                  <div className="host-card-main">
-                    <HostOsBadge
-                      osId={os?.id}
-                      status={status}
-                      title={os?.pretty || os?.label || 'SSH'}
-                    />
-                    <div className="host-card-body">
-                      <div className="host-card-name-row">
-                        <span className="host-card-name" title={host.alias}>
-                          {host.alias}
-                        </span>
-                        {meta.favorite ? (
-                          <LuStar size={11} className="host-fav-star" title="Favorite" />
-                        ) : null}
-                        {meta.env ? (
-                          <span className={`env-badge env-${meta.env}`}>
-                            {meta.env.toUpperCase()}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="host-card-meta" title={hostMeta(host)}>
-                        {hostMeta(host)}
-                      </div>
-                      {(meta.group || (meta.tags && meta.tags.length > 0)) ? (
-                        <div className="host-card-tags">
-                          {meta.group ? (
-                            <span className="host-group-chip">{meta.group}</span>
-                          ) : null}
-                          {(meta.tags || []).slice(0, 2).map((t) => (
-                            <span key={t} className="host-tag-chip">#{t}</span>
-                          ))}
-                        </div>
+                  }
+                }}
+              >
+                <div className="host-card-main">
+                  <HostOsBadge
+                    osId={os?.id}
+                    status={status}
+                    title={os?.pretty || os?.label || 'SSH'}
+                  />
+                  <div className="host-card-body">
+                    <div className="host-card-name-row">
+                      <span className="host-card-name" title={host.alias}>
+                        {host.alias}
+                      </span>
+                      {meta.favorite ? (
+                        <LuStar size={11} className="host-fav-star" title="Favorite" />
                       ) : null}
-                      {!host.editable ? (
-                        <div className="host-card-lock">
-                          Include / multi-host
-                        </div>
+                      {meta.env ? (
+                        <span className={`env-badge env-${meta.env}`}>
+                          {meta.env.toUpperCase()}
+                        </span>
                       ) : null}
                     </div>
-                  </div>
-                  <div
-                    className="host-card-rail"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      className={`host-card-rail-btn ts ${tsReady ? 'ready' : ''}`}
-                      title={
-                        tsReady
-                          ? `Connect to ${host.alias} via Tailscale`
-                          : `Connect to ${host.alias} via Tailscale (connects Tailscale first)`
-                      }
-                      aria-label={`Connect to ${host.alias} via Tailscale`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        selectOnly(host.alias);
-                        connect(host, { useTailscale: true });
-                      }}
-                    >
-                      <TailscaleIcon size={13} />
-                    </button>
-                    <button
-                      type="button"
-                      className={`host-card-rail-btn more ${menuOpen ? 'open' : ''}`}
-                      title="More actions (SFTP, Edit, Delete)"
-                      aria-label={`More actions for ${host.alias}`}
-                      aria-haspopup="menu"
-                      aria-expanded={menuOpen}
-                      onClick={(e) => openHostDropdown(e, host)}
-                      onContextMenu={(e) => openHostMenu(e, host)}
-                    >
-                      <LuChevronDown size={13} aria-hidden="true" />
-                    </button>
+                    <div className="host-card-meta" title={hostMeta(host)}>
+                      {hostMeta(host)}
+                    </div>
+                    {!host.editable ? (
+                      <div className="host-card-lock">
+                        Include / multi-host
+                      </div>
+                    ) : null}
                   </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
+                <div
+                  className="host-card-rail"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className={`host-card-rail-btn ts ${tsReady ? 'ready' : ''}`}
+                    title={
+                      tsReady
+                        ? `Connect to ${host.alias} via Tailscale`
+                        : `Connect to ${host.alias} via Tailscale (connects Tailscale first)`
+                    }
+                    aria-label={`Connect to ${host.alias} via Tailscale`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      selectOnly(host.alias);
+                      connect(host, { useTailscale: true });
+                    }}
+                  >
+                    <TailscaleIcon size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className={`host-card-rail-btn more ${menuOpen ? 'open' : ''}`}
+                    title="More actions (SFTP, Edit, Delete)"
+                    aria-label={`More actions for ${host.alias}`}
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={(e) => openHostDropdown(e, host)}
+                    onContextMenu={(e) => openHostMenu(e, host)}
+                  >
+                    <LuChevronDown size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            );
+          };
+
+          if (!showGroupedOverview) {
+            return <div className="hosts-grid">{list.map((h) => renderHostCard(h))}</div>;
+          }
+
+          return (
+            <div className="hosts-grouped-sections">
+              {alphaGroups.map((g) => {
+                const isOpen = !collapsedGroups.has(g.tag);
+                const groupHosts = list.filter((h) => hostHasTag(h, hostMetaMap, g.tag));
+                const c = tagColor(g.tag);
+                return (
+                  <section key={g.tag} className={`hosts-group-section ${isOpen ? 'open' : ''}`}>
+                    <button
+                      type="button"
+                      className="hosts-group-section-head"
+                      aria-expanded={isOpen}
+                      onClick={() => toggleGroupAccordion(g.tag)}
+                    >
+                      {isOpen ? (
+                        <LuChevronDown size={14} className="hosts-group-chev" />
+                      ) : (
+                        <LuChevronRight size={14} className="hosts-group-chev" />
+                      )}
+                      <span className="hosts-group-dot" style={{ background: c }} />
+                      <span className="hosts-group-section-name">{g.tag}</span>
+                      <span className="hosts-group-section-count">{groupHosts.length}</span>
+                    </button>
+                    {isOpen && (
+                      <div className="hosts-grid hosts-group-section-grid">
+                        {groupHosts.map((h) => renderHostCard(h, `${g.tag}:`))}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+
+              <section className={`hosts-group-section all-section ${allExpanded ? 'open' : ''}`}>
+                <button
+                  type="button"
+                  className="hosts-group-section-head"
+                  aria-expanded={allExpanded}
+                  onClick={() => setAllExpanded((v) => !v)}
+                >
+                  {allExpanded ? (
+                    <LuChevronDown size={14} className="hosts-group-chev" />
+                  ) : (
+                    <LuChevronRight size={14} className="hosts-group-chev" />
+                  )}
+                  <span className="hosts-group-section-name">All</span>
+                  <span className="hosts-group-section-count">{list.length}</span>
+                </button>
+                {allExpanded && (
+                  <div className="hosts-grid hosts-group-section-grid">
+                    {list.map((h) => renderHostCard(h, 'all:'))}
+                  </div>
+                )}
+              </section>
+            </div>
+          );
+        })()}
       </div>
 
       <MarqueeBox box={box} />
@@ -522,6 +664,7 @@ export function HostsView({
                 ? 'Unpin from Favorites'
                 : 'Pin to Favorites',
             },
+            { id: 'edit-tags', label: 'Edit Groups…' },
             { id: 'multi-run', label: 'Run Snippet / Command…' },
             { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
@@ -536,6 +679,18 @@ export function HostsView({
           ]}
           onAction={onCtxAction}
           onClose={() => setCtxMenu(null)}
+        />
+      )}
+      {tagModalAliases && (
+        <TagEditorModal
+          aliases={tagModalAliases}
+          hostMeta={hostMetaMap}
+          allTags={allTags}
+          onSaveSingle={(alias, nextTags) =>
+            saveHostMeta?.(alias, { group: '', tags: nextTags })
+          }
+          onBulkUpdate={bulkUpdateTags}
+          onClose={() => setTagModalAliases(null)}
         />
       )}
     </div>

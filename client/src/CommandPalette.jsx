@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { TagPill } from './HostTagsUI.jsx';
 import {
   LuArrowRightLeft,
   LuCode,
@@ -104,6 +105,7 @@ export function CommandPalette({
           subtitle: hostDesc,
           badge: meta.env ? meta.env.toUpperCase() : null,
           badgeKind: meta.env || null,
+          tags: Array.isArray(meta.tags) ? meta.tags.slice(0, 3) : [],
           favorite: Boolean(meta.favorite),
           icon: meta.favorite ? <LuStar size={15} /> : <LuServer size={15} />,
           score: score + (meta.favorite ? 35 : 20),
@@ -338,6 +340,13 @@ export function CommandPalette({
                     <span className="cp-item-sub">{item.subtitle}</span>
                   ) : null}
                 </span>
+                {item.tags?.length > 0 && (
+                  <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
+                    {item.tags.map((t) => (
+                      <TagPill key={t} tag={t} size="xs" />
+                    ))}
+                  </span>
+                )}
                 {item.badge ? (
                   <span className={`env-badge env-${item.badgeKind || 'default'}`}>
                     {item.badge}

@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { withSshBatchSession } from './sshSessionIdentity.js';
+import { execFileWithInput, withSshBatchSession } from './sshSessionIdentity.js';
 import { listSshHosts } from './sshConfig.js';
 
 const execFileAsync = promisify(execFile);
@@ -422,7 +422,7 @@ fi
   const result = await withSshBatchSession(
     alias,
     async ({ target, sshBin, identityArgs }) => {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await execFileWithInput(
         sshBin,
         [
           '-o',

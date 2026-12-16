@@ -6,6 +6,8 @@ import { TabContextMenu } from './TabContextMenu.jsx';
 import { nextCopyAlias } from './useSshHosts.js';
 import { TailscaleIcon, useTailscaleStatus } from './TailscaleIcon.jsx';
 import { openInExternalEditor, useInstalledEditors } from './externalEditors.js';
+import { getHostTags } from './hostTags.js';
+import { TagEditorModal, TagPill } from './HostTagsUI.jsx';
 
 function hostMeta(host) {
   const user = host.user ? `${host.user}@` : '';
@@ -37,16 +39,23 @@ export function SessionHostsRail({
     deleteHost,
     markRecent,
     hostMeta: hostMetaMap = {},
+    saveHostMeta,
     toggleFavorite,
+    allTags = [],
   } = hostsApi;
 
   const [query, setQuery] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
+  const [tagModalAlias, setTagModalAlias] = useState(null);
   const [ctxMenu, setCtxMenu] = useState(null);
   const editors = useInstalledEditors();
   const tsStatus = useTailscaleStatus();
   const tsReady = Boolean(tsStatus?.routingActive);
 
-  const list = useMemo(() => filterSort(query), [filterSort, query]);
+  const list = useMemo(
+    () => filterSort(query, { tagFilters: tagFilter ? [tagFilter] : [] }),
+    [filterSort, query, tagFilter]
+  );
 
   const hostStatus = (alias) => {
     if (!hostStatuses) return null;
@@ -115,6 +124,10 @@ export function SessionHostsRail({
       void toggleFavorite?.(host.alias);
       return;
     }
+    if (actionId === 'edit-tags') {
+      setTagModalAlias(host.alias);
+      return;
+    }
     if (actionId === 'edit') {
       if (!host.editable) {
         alert(
@@ -156,7 +169,7 @@ export function SessionHostsRail({
           <input
             className="detail-search"
             type="search"
-            placeholder="Search hosts…"
+            placeholder="Search hosts or groups…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -167,6 +180,30 @@ export function SessionHostsRail({
             label="Sort hosts"
           />
         </div>
+
+        {allTags.length > 0 && (
+          <div className="session-hosts-tags">
+            <button
+              type="button"
+              className={`dt-tag-pill size-xs clickable ${!tagFilter ? 'active-neutral' : 'neutral'}`}
+              onClick={() => setTagFilter('')}
+            >
+              All
+            </button>
+            {allTags.map((t) => {
+              const active = tagFilter.toLowerCase() === t.tag.toLowerCase();
+              return (
+                <TagPill
+                  key={t.tag}
+                  tag={t.tag}
+                  size="xs"
+                  active={active}
+                  onClick={() => setTagFilter(active ? '' : t.tag)}
+                />
+              );
+            })}
+          </div>
+        )}
 
         <div className="session-hosts-list">
           {loading && <div className="hosts-empty">Loading…</div>}
@@ -302,6 +339,7 @@ export function SessionHostsRail({
                 ? 'Unpin from Favorites'
                 : 'Pin to Favorites',
             },
+            { id: 'edit-tags', label: 'Edit Groups…' },
             { separator: true },
             { id: 'edit', label: 'Edit', disabled: !ctxMenu.host?.editable },
             { id: 'duplicate', label: 'Duplicate' },
@@ -315,6 +353,17 @@ export function SessionHostsRail({
           ]}
           onAction={onCtxAction}
           onClose={() => setCtxMenu(null)}
+        />
+      )}
+      {tagModalAlias && (
+        <TagEditorModal
+          aliases={[tagModalAlias]}
+          hostMeta={hostMetaMap}
+          allTags={allTags}
+          onSaveSingle={(alias, nextTags) =>
+            saveHostMeta?.(alias, { group: '', tags: nextTags })
+          }
+          onClose={() => setTagModalAlias(null)}
         />
       )}
     </>
