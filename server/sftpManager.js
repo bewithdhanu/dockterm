@@ -8,6 +8,7 @@ import { Client as SshClient } from 'ssh2';
 import { findSshHost, resolveSshConnectTarget } from './sshConfig.js';
 import { getHostPassword, setHostPassword } from './hostPasswords.js';
 import { getTailscaleSocksUrl } from './tailscale.js';
+import { createDockerSftpAdapter } from './dockerSftpAdapter.js';
 
 /**
  * Persistent SFTP session & streaming transfer manager built on pure-JS ssh2.
@@ -771,12 +772,66 @@ function closeSessionInternal(session) {
  */
 export async function sftpConnect({
   alias,
+  dockerTarget = null,
+  dockerName = null,
+  hostAlias = '',
   useTailscale = false,
   password = null,
   passphrase = null,
   savePassword = false,
   trustHostKey = null,
 } = {}) {
+  if (dockerTarget) {
+    const cleanTarget = String(dockerTarget).trim();
+    const cleanName = String(dockerName || cleanTarget).trim();
+    const cleanHost = String(hostAlias || '').trim();
+    const adapter = createDockerSftpAdapter({
+      containerTarget: cleanTarget,
+      hostAlias: cleanHost,
+      useTailscale: Boolean(useTailscale),
+    });
+    const homeDir = await adapter.detectWorkdir();
+    const label = cleanHost
+      ? `docker:${cleanName}@${cleanHost}`
+      : `docker:${cleanName}`;
+    const id = randomUUID();
+    const session = {
+      id,
+      kind: 'docker',
+      isDocker: true,
+      dockerTarget: cleanTarget,
+      dockerName: cleanName,
+      hostAlias: cleanHost,
+      alias: label,
+      sshAlias: cleanHost || label,
+      hostName: cleanHost ? `${cleanName} @ ${cleanHost}` : cleanName,
+      port: null,
+      username: 'docker',
+      useTailscale: Boolean(useTailscale),
+      homeDir,
+      client: null,
+      jumpClients: [],
+      sftp: adapter,
+      alive: true,
+      createdAt: Date.now(),
+    };
+    sessions.set(id, session);
+    return {
+      sessionId: id,
+      isDocker: true,
+      dockerTarget: session.dockerTarget,
+      dockerName: session.dockerName,
+      hostAlias: session.hostAlias,
+      alias: session.alias,
+      sshAlias: session.sshAlias,
+      hostName: session.hostName,
+      port: null,
+      username: 'docker',
+      useTailscale: session.useTailscale,
+      homeDir: session.homeDir,
+    };
+  }
+
   const params = resolveHostParams(alias);
   const jumpClients = [];
   let targetSock = null;
@@ -916,6 +971,10 @@ export function sftpListSessions() {
     .filter((s) => s.alive)
     .map((s) => ({
       sessionId: s.id,
+      isDocker: Boolean(s.isDocker),
+      dockerTarget: s.dockerTarget || null,
+      dockerName: s.dockerName || null,
+      hostAlias: s.hostAlias || '',
       alias: s.alias,
       sshAlias: s.sshAlias,
       hostName: s.hostName,

@@ -4,6 +4,7 @@ import {
   LuLayoutGrid,
   LuPanelLeft,
   LuPanelRight,
+  LuScrollText,
   LuSettings,
 } from 'react-icons/lu';
 import { TitleBar } from './TitleBar.jsx';
@@ -393,6 +394,14 @@ export default function App() {
       tabs: currentTabs.map((t) => {
         if (t.kind === 'editor') {
           return { id: t.id, title: t.title, kind: 'editor' };
+        }
+        if (t.kind === 'logs') {
+          return {
+            id: t.id,
+            title: t.title,
+            kind: 'logs',
+            logs: t.logs || null,
+          };
         }
         if (t.kind === 'sftp') {
           return {
@@ -1097,9 +1106,17 @@ export default function App() {
 
   const openSftpTab = useCallback((opts = {}) => {
     const host = opts?.host || null;
-    const alias =
-      host?.sshAlias || host?.alias || (typeof host === 'string' ? host : null);
-    const displayAlias = host?.alias || alias || null;
+    const dockerTarget = opts?.dockerTarget ? String(opts.dockerTarget).trim() : null;
+    const dockerName = opts?.dockerName ? String(opts.dockerName).trim() : dockerTarget;
+    const hostAlias = opts?.hostAlias ? String(opts.hostAlias).trim() : '';
+    const alias = dockerTarget
+      ? null
+      : host?.sshAlias || host?.alias || (typeof host === 'string' ? host : null);
+    const displayAlias = dockerTarget
+      ? hostAlias
+        ? `docker:${dockerName}@${hostAlias}`
+        : `docker:${dockerName}`
+      : host?.alias || alias || null;
     const useTailscale = Boolean(opts?.useTailscale);
     const cwd = opts?.cwd || null;
 
@@ -1107,9 +1124,9 @@ export default function App() {
     setSnippetDetail(null);
     setHistoryDetail(null);
 
-    if (!alias && !opts?.forceNew) {
+    if (!alias && !dockerTarget && !opts?.forceNew) {
       const existingBlank = tabsRef.current.find(
-        (t) => t.kind === 'sftp' && !t.sftp?.alias
+        (t) => t.kind === 'sftp' && !t.sftp?.alias && !t.sftp?.dockerTarget
       );
       if (existingBlank) {
         setActiveId(existingBlank.id);
@@ -1126,9 +1143,12 @@ export default function App() {
       sftp: {
         alias,
         displayAlias,
+        dockerTarget,
+        dockerName,
+        hostAlias,
         cwd,
         useTailscale,
-        nonce: alias ? Date.now() + Math.random() : null,
+        nonce: alias || dockerTarget ? Date.now() + Math.random() : null,
       },
     };
 
@@ -1146,6 +1166,96 @@ export default function App() {
     setActiveId(id);
     setMainView('session');
   }, []);
+
+  const formatLogTabTitle = useCallback((cfg) => {
+    const aliases = Array.isArray(cfg?.aliases) ? cfg.aliases : [];
+    const src = String(cfg?.source || 'logs');
+    const hostPart =
+      aliases.length === 1
+        ? aliases[0]
+        : aliases.length > 1
+          ? `${aliases[0]} +${aliases.length - 1}`
+          : 'Logs';
+    const rawTarget = String(cfg?.target || '').trim();
+    const shortTarget = rawTarget ? rawTarget.split('/').filter(Boolean).pop() : '';
+    const srcLabel = shortTarget ? `${src}:${shortTarget}` : src;
+    return `${hostPart} · ${srcLabel}`;
+  }, []);
+
+  const updateLogsTabMeta = useCallback(
+    (tabId, meta) => {
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.id !== tabId || t.kind !== 'logs') return t;
+          const nextLogs = {
+            ...(t.logs || {}),
+            ...(meta || {}),
+          };
+          const nextTitle = t.customTitle
+            ? t.title
+            : meta?.title || formatLogTabTitle(nextLogs);
+          return {
+            ...t,
+            title: nextTitle,
+            logs: nextLogs,
+          };
+        })
+      );
+    },
+    [formatLogTabTitle]
+  );
+
+  const openLogsTab = useCallback(
+    (config = {}) => {
+      const aliases = Array.isArray(config.aliases)
+        ? [...new Set(config.aliases.filter(Boolean))]
+        : [];
+      const source = String(config.source || 'systemd');
+      const target = String(config.target || '').trim();
+      const tailLines = Number(config.tailLines) || 100;
+      const useTailscale = Boolean(config.useTailscale);
+      const layoutMode = config.layoutMode === 'split' ? 'split' : 'unified';
+      const autoStart = config.autoStart !== false;
+
+      setHostDetail(null);
+      setSnippetDetail(null);
+      setHistoryDetail(null);
+
+      const id = `logs-${crypto.randomUUID()}`;
+      const logsMeta = {
+        aliases,
+        source,
+        target,
+        tailLines,
+        useTailscale,
+        layoutMode,
+        autoStart,
+        streaming: autoStart,
+        nonce: Date.now() + Math.random(),
+      };
+      const newTab = {
+        id,
+        kind: 'logs',
+        title: config.title || formatLogTabTitle(logsMeta),
+        logs: logsMeta,
+      };
+
+      setTabs((prev) => {
+        if (config.afterId) {
+          const idx = prev.findIndex((t) => t.id === config.afterId);
+          if (idx >= 0) {
+            const next = [...prev];
+            next.splice(idx + 1, 0, newTab);
+            return next;
+          }
+        }
+        return [...prev, newTab];
+      });
+      setActiveId(id);
+      setMainView('session');
+    },
+    [formatLogTabTitle]
+  );
 
   const openConfigEditor = useCallback(() => {
     setTabs((prev) => {
@@ -1172,6 +1282,7 @@ export default function App() {
             title: t.title,
             kind: t.kind,
             sftp: t.kind === 'sftp' ? t.sftp : undefined,
+            logs: t.kind === 'logs' ? t.logs : undefined,
           });
           if (t.kind === 'terminal') {
             for (const pane of t.panes || []) closePty(pane.id);
@@ -1420,7 +1531,12 @@ export default function App() {
         const last = closedStackRef.current.pop();
         if (!last) return;
         if (last.kind === 'editor') openConfigEditor();
-        else if (last.kind === 'sftp') {
+        else if (last.kind === 'logs') {
+          openLogsTab({
+            ...(last.logs || {}),
+            autoStart: true,
+          });
+        } else if (last.kind === 'sftp') {
           openSftpTab({
             host: last.sftp?.alias
               ? {
@@ -1450,6 +1566,14 @@ export default function App() {
           break;
         case 'duplicate': {
           if (tab.kind === 'editor') break;
+          if (tab.kind === 'logs') {
+            openLogsTab({
+              ...(tab.logs || {}),
+              afterId: tabId,
+              autoStart: true,
+            });
+            break;
+          }
           if (tab.kind === 'sftp') {
             openSftpTab({
               host: tab.sftp?.alias
@@ -1576,7 +1700,12 @@ export default function App() {
         const last = closedStackRef.current.pop();
         if (!last) return;
         if (last.kind === 'editor') openConfigEditor();
-        else if (last.kind === 'sftp') {
+        else if (last.kind === 'logs') {
+          openLogsTab({
+            ...(last.logs || {}),
+            autoStart: true,
+          });
+        } else if (last.kind === 'sftp') {
           openSftpTab({
             host: last.sftp?.alias
               ? {
@@ -1767,7 +1896,25 @@ export default function App() {
   }, []);
 
   const openSshFromSftp = useCallback(
-    (alias, { remoteCwd = null, useTailscale = false } = {}) => {
+    (alias, opts = {}) => {
+      const { remoteCwd = null, useTailscale = false } = opts || {};
+      if (opts?.isDocker && opts?.dockerTarget) {
+        const label = opts.dockerName || opts.dockerTarget;
+        const suffix = opts.hostAlias ? `@${opts.hostAlias}` : '';
+        void addTab({
+          title: `docker:${label}${suffix}`,
+          containerExec: {
+            kind: 'docker',
+            mode: 'shell',
+            target: opts.dockerTarget,
+            name: label,
+            hostAlias: opts.hostAlias || '',
+            useTailscale: Boolean(useTailscale),
+            cwd: remoteCwd || '',
+          },
+        });
+        return;
+      }
       const target = String(alias || '').trim();
       if (!target) return;
       hostsApi.markRecent?.(target);
@@ -2102,10 +2249,11 @@ export default function App() {
                         : ''
                     } ${tab.kind === 'editor' ? 'editor-tab' : ''} ${
                       tab.kind === 'sftp' ? 'sftp-tab' : ''
-                    } ${
+                    } ${tab.kind === 'logs' ? 'logs-tab' : ''} ${
                       (tab.kind === 'terminal' &&
                         tab.panes?.some((p) => p.useTailscale)) ||
-                      (tab.kind === 'sftp' && tab.sftp?.useTailscale)
+                      (tab.kind === 'sftp' && tab.sftp?.useTailscale) ||
+                      (tab.kind === 'logs' && tab.logs?.useTailscale)
                         ? 'is-tailscale'
                         : ''
                     } ${(() => {
@@ -2114,7 +2262,9 @@ export default function App() {
                           ? tab.panes?.find((p) => p.ssh)?.ssh
                           : tab.kind === 'sftp'
                             ? tab.sftp?.displayAlias || tab.sftp?.alias
-                            : null;
+                            : tab.kind === 'logs'
+                              ? tab.logs?.aliases?.[0] || null
+                              : null;
                       const env = hostKey
                         ? hostsApi.hostMeta?.[hostKey]?.env || ''
                         : '';
@@ -2146,9 +2296,18 @@ export default function App() {
                         <LuFolderSync size={12} aria-hidden="true" />
                       </span>
                     )}
+                    {tab.kind === 'logs' && (
+                      <span
+                        className={`tab-sftp-icon ${tab.logs?.streaming ? 'logs-live' : ''}`}
+                        title={tab.logs?.streaming ? 'Live Log Stream' : 'Log Stream'}
+                      >
+                        <LuScrollText size={12} aria-hidden="true" />
+                      </span>
+                    )}
                     {((tab.kind === 'terminal' &&
                       tab.panes?.some((p) => p.useTailscale)) ||
-                      (tab.kind === 'sftp' && tab.sftp?.useTailscale)) && (
+                      (tab.kind === 'sftp' && tab.sftp?.useTailscale) ||
+                      (tab.kind === 'logs' && tab.logs?.useTailscale)) && (
                       <span
                         className="tab-ts-badge"
                         title="Running via Tailscale"
@@ -2352,18 +2511,30 @@ export default function App() {
             ) : navSection === 'logs' ? (
               <LogStreamerView
                 hosts={hostsApi.hosts}
+                hostMeta={hostsApi.hostMeta}
                 initialAliases={logInitialAliases}
                 send={send}
                 connected={connected}
+                onLaunchStreamTab={openLogsTab}
               />
             ) : navSection === 'containers' ? (
               <ContainersView
+                hosts={hostsApi.hosts}
+                hostMeta={hostsApi.hostMeta}
                 onAttachContainer={(spec) => {
-                  const title =
-                    spec.kind === 'kubectl'
-                      ? `k8s:${spec.pod}`
-                      : `docker:${spec.name || spec.target}`;
-                  void addTab({ title, containerExec: spec });
+                  const prefix = spec.mode === 'logs' ? 'logs' : spec.kind === 'kubectl' ? 'k8s' : 'docker';
+                  const label = spec.kind === 'kubectl' ? spec.pod : spec.name || spec.target;
+                  const hostSuffix = spec.hostAlias ? `@${spec.hostAlias}` : '';
+                  void addTab({ title: `${prefix}:${label}${hostSuffix}`, containerExec: spec });
+                }}
+                onOpenContainerFiles={(spec) => {
+                  openSftpTab({
+                    dockerTarget: spec.dockerTarget,
+                    dockerName: spec.dockerName,
+                    hostAlias: spec.hostAlias || '',
+                    useTailscale: Boolean(spec.useTailscale),
+                    forceNew: true,
+                  });
                 }}
               />
             ) : navSection === 'settings' ? (
@@ -2459,10 +2630,23 @@ export default function App() {
                         window.dispatchEvent(new Event('ssh-hosts-changed'));
                       }}
                     />
+                  ) : tab.kind === 'logs' ? (
+                    <LogStreamerView
+                      hosts={hostsApi.hosts}
+                      hostMeta={hostsApi.hostMeta}
+                      send={send}
+                      connected={connected}
+                      isTab
+                      tabConfig={tab.logs}
+                      onMetaChange={(meta) => updateLogsTabMeta(tab.id, meta)}
+                      onLaunchStreamTab={openLogsTab}
+                    />
                   ) : tab.kind === 'sftp' ? (
                     <SftpView
                       hostsApi={hostsApi}
-                      launchTarget={tab.sftp?.alias ? tab.sftp : null}
+                      launchTarget={
+                        tab.sftp?.alias || tab.sftp?.dockerTarget ? tab.sftp : null
+                      }
                       onMetaChange={(meta) => updateSftpTabMeta(tab.id, meta)}
                       onOpenSshHere={openSshFromSftp}
                     />

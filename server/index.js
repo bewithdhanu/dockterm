@@ -96,6 +96,8 @@ import { createLogStreamManager } from './logStreamer.js';
 import {
   listLocalContainersAndPods,
   buildContainerExecSpec,
+  runDockerContainerAction,
+  fetchContainerLogs,
 } from './localContainers.js';
 import {
   detectInstalledEditors,
@@ -549,11 +551,39 @@ app.post('/api/fleet/probe', async (req, res) => {
     res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 });
-app.get('/api/containers', async (_req, res) => {
+app.get('/api/containers', async (req, res) => {
   try {
-    res.json({ ok: true, ...(await listLocalContainersAndPods()) });
+    const includeStopped =
+      req.query.includeStopped === '1' || req.query.includeStopped === 'true';
+    const hostAlias = typeof req.query.hostAlias === 'string' ? req.query.hostAlias : '';
+    const useTailscale =
+      req.query.useTailscale === '1' || req.query.useTailscale === 'true';
+    const kubeContext = typeof req.query.kubeContext === 'string' ? req.query.kubeContext : '';
+    res.json({
+      ok: true,
+      ...(await listLocalContainersAndPods({
+        includeStopped,
+        hostAlias,
+        useTailscale,
+        kubeContext,
+      })),
+    });
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/containers/action', async (req, res) => {
+  try {
+    res.json(await runDockerContainerAction(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+app.post('/api/containers/logs', async (req, res) => {
+  try {
+    res.json(await fetchContainerLogs(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 });
 app.get('/api/editors', (_req, res) => {
@@ -1296,9 +1326,10 @@ wss.on('connection', (ws) => {
             });
             term.__shellPath = spec.bin;
             term.__kind = 'container';
-            term.__sshHost = null;
+            term.__sshHost = msg.containerExec.hostAlias || null;
             term.__cwd = null;
-            term.__useTailscale = false;
+            term.__useTailscale = Boolean(msg.containerExec.useTailscale);
+            term.__cleanupIdentity = spec.cleanup || null;
             if (!msg.title) msg.title = spec.title;
           } else if (ssh) {
             term = createSshPty(ssh, cols, rows, {

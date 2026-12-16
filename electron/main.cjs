@@ -1,5 +1,6 @@
 const { app, BrowserWindow, shell, ipcMain, Menu, dialog, safeStorage } = require('electron');
 const path = require('path');
+const os = require('os');
 const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
@@ -194,9 +195,14 @@ function wasOpenedAtLogin() {
 }
 
 function resolveIcon() {
-  const icns = path.join(appRoot(), 'build', 'icon.icns');
+  if (process.platform === 'darwin') {
+    const icns = path.join(appRoot(), 'build', 'icon.icns');
+    if (fs.existsSync(icns)) return icns;
+    // Packaged macOS apps already use Contents/Resources/icon.icns natively;
+    // never fall back to the square PNG on darwin.
+    if (app.isPackaged) return undefined;
+  }
   const png = path.join(appRoot(), 'build', 'icon.png');
-  if (process.platform === 'darwin' && fs.existsSync(icns)) return icns;
   if (fs.existsSync(png)) return png;
   return undefined;
 }
@@ -375,8 +381,40 @@ function startBackend(timeoutMs = SERVER_BOOT_MS) {
     killServerProc();
 
     const vaultKey = getOrCreateVaultKey();
+    const enhancedPath = (() => {
+      const cur = String(process.env.PATH || '');
+      if (process.platform === 'win32') return cur;
+      const home = os.homedir();
+      const extra = [
+        '/opt/homebrew/bin',
+        '/opt/homebrew/sbin',
+        '/usr/local/bin',
+        '/usr/local/sbin',
+        '/Applications/Docker.app/Contents/Resources/bin',
+        '/Applications/OrbStack.app/Contents/MacOS/xbin',
+        path.join(home, '.orbstack', 'bin'),
+        path.join(home, '.docker', 'bin'),
+        path.join(home, '.rd', 'bin'),
+        path.join(home, '.colima', 'bin'),
+        path.join(home, '.local', 'bin'),
+        '/usr/bin',
+        '/bin',
+        '/usr/sbin',
+        '/sbin',
+      ];
+      const parts = cur.split(':').filter(Boolean);
+      const seen = new Set(parts);
+      for (const dir of extra) {
+        if (!seen.has(dir)) {
+          parts.push(dir);
+          seen.add(dir);
+        }
+      }
+      return parts.join(':');
+    })();
     const childEnv = {
       ...process.env,
+      PATH: enhancedPath,
       NODE_ENV: 'production',
       DOCKTERM_ROOT: appRoot(),
       DOCKTERM_AUTH_TOKEN: SERVER_AUTH_TOKEN,
@@ -1100,7 +1138,10 @@ if (!gotLock) {
     wireWindowControls();
     wireEditFocusTracking();
     installAppMenu();
-    if (process.platform === 'darwin' && app.dock) {
+    // Only override the Dock icon in unpackaged dev mode (`npm run desktop`).
+    // Packaged macOS apps use Contents/Resources/icon.icns with native squircle masking;
+    // calling app.dock.setIcon() at runtime replaces it with an unmasked square tile.
+    if (process.platform === 'darwin' && !app.isPackaged && app.dock) {
       const icon = resolveIcon();
       if (icon) {
         try {

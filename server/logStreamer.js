@@ -2,6 +2,7 @@ import { spawn } from 'child_process';
 import { resolveSshConnectTarget } from './sshConfig.js';
 import { getTailscaleSshProxyArgs } from './tailscale.js';
 import {
+  getActiveSshControlSocket,
   prepareIdentityForAlias,
   sshIdentityArgs,
   resolveSshBin,
@@ -25,13 +26,122 @@ function classifyLogLevel(line) {
   return 'default';
 }
 
+function buildGlobTailCommand(pattern, n) {
+  if (!/^[A-Za-z0-9_./@*?\[\]~+-]+$/.test(pattern)) {
+    throw new Error('Wildcard log paths may only contain safe path characters and *, ?');
+  }
+  return [
+    `set -- ${pattern}`,
+    `if [ ! -e "$1" ]; then echo "No files matched pattern: ${pattern}" >&2; exit 1; fi`,
+    `matched=$(ls -1t -- "$@" 2>/dev/null | head -n 5)`,
+    `printf '[tailing] %s\\n' "$(printf '%s' "$matched" | tr '\\n' ' ')"`,
+    `exec tail -n ${n} -F -- $matched`,
+  ].join('; ');
+}
+
+function buildFileOrDirTailCommand(cleanTarget, n) {
+  if (/[*?\[]/.test(cleanTarget)) {
+    return buildGlobTailCommand(cleanTarget, n);
+  }
+  const qPath = escapeShellArg(cleanTarget);
+  return [
+    `if [ -d ${qPath} ]; then`,
+    `  matched=$(ls -1t ${qPath}/*.log ${qPath}/* 2>/dev/null | while IFS= read -r f; do [ -f "$f" ] && printf '%s\\n' "$f"; done | awk '!seen[$0]++' | head -n 5)`,
+    `  if [ -z "$matched" ]; then echo "No log files found in directory: ${cleanTarget}" >&2; exit 1; fi`,
+    `  printf '[tailing] %s\\n' "$(printf '%s' "$matched" | tr '\\n' ' ')"`,
+    `  exec tail -n ${n} -F -- $matched`,
+    `else`,
+    `  exec tail -n ${n} -F -- ${qPath}`,
+    `fi`,
+  ].join(' ');
+}
+
 function buildRemoteLogCommand({ source = 'systemd', target = '', lines = 80 }) {
   const n = Math.min(500, Math.max(10, Math.round(Number(lines) || 80)));
   const cleanTarget = String(target || '').trim();
 
   if (source === 'file') {
     if (!cleanTarget) throw new Error('Log file path is required (e.g. /var/log/syslog)');
-    return `tail -n ${n} -F -- ${escapeShellArg(cleanTarget)}`;
+    return buildFileOrDirTailCommand(cleanTarget, n);
+  }
+
+  if (source === 'apache') {
+    if (cleanTarget && cleanTarget.includes('/')) {
+      return buildFileOrDirTailCommand(cleanTarget, n);
+    }
+    const mode = cleanTarget.toLowerCase();
+    if (mode === 'error' || mode === 'errors') {
+      return [
+        `for f in /var/log/apache2/error.log /var/log/httpd/error_log; do [ -f "$f" ] && { printf '[tailing] %s\\n' "$f"; exec tail -n ${n} -F -- "$f"; }; done`,
+        `echo "Apache error log not found in /var/log/apache2 or /var/log/httpd" >&2; exit 1`,
+      ].join('; ');
+    }
+    if (mode === 'access') {
+      return [
+        `for f in /var/log/apache2/access.log /var/log/httpd/access_log; do [ -f "$f" ] && { printf '[tailing] %s\\n' "$f"; exec tail -n ${n} -F -- "$f"; }; done`,
+        `echo "Apache access log not found in /var/log/apache2 or /var/log/httpd" >&2; exit 1`,
+      ].join('; ');
+    }
+    if (cleanTarget && mode !== 'all') {
+      if (!/^[A-Za-z0-9_.*?+-]+$/.test(cleanTarget)) {
+        throw new Error('Invalid Apache log pattern');
+      }
+      return [
+        `dir=""; for d in /var/log/apache2 /var/log/httpd; do [ -d "$d" ] && { dir="$d"; break; }; done`,
+        `[ -n "$dir" ] || { echo "Apache log directory not found (/var/log/apache2 or /var/log/httpd)" >&2; exit 1; }`,
+        `matched=$(ls -1t $dir/${cleanTarget} 2>/dev/null | head -n 5)`,
+        `[ -n "$matched" ] || { echo "No Apache logs matched $dir/${cleanTarget}" >&2; exit 1; }`,
+        `printf '[tailing] %s\\n' "$(printf '%s' "$matched" | tr '\\n' ' ')"`,
+        `exec tail -n ${n} -F -- $matched`,
+      ].join('; ');
+    }
+    return [
+      `matched=""`,
+      `for f in /var/log/apache2/error.log /var/log/apache2/access.log /var/log/httpd/error_log /var/log/httpd/access_log; do [ -f "$f" ] && matched="$matched $f"; done`,
+      `if [ -z "$matched" ]; then matched=$(ls -1t /var/log/apache2/*.log /var/log/httpd/*_log 2>/dev/null | head -n 4); fi`,
+      `[ -n "$matched" ] || { echo "No Apache logs found in /var/log/apache2 or /var/log/httpd" >&2; exit 1; }`,
+      `printf '[tailing] %s\\n' "$matched"`,
+      `exec tail -n ${n} -F -- $matched`,
+    ].join('; ');
+  }
+
+  if (source === 'laravel') {
+    if (cleanTarget && cleanTarget.includes('/')) {
+      return buildFileOrDirTailCommand(cleanTarget, n);
+    }
+    const pat = cleanTarget || 'laravel*.log';
+    if (!/^[A-Za-z0-9_.*?\[\]+-]+$/.test(pat)) {
+      throw new Error('Invalid Laravel log filename or pattern');
+    }
+    return [
+      `dir=""`,
+      `for d in /var/www/html/storage/logs /var/www/storage/logs /var/www/*/storage/logs /srv/*/storage/logs; do [ -d "$d" ] && { dir="$d"; break; }; done`,
+      `[ -n "$dir" ] || { echo "Laravel storage/logs directory not found (specify full path)" >&2; exit 1; }`,
+      `matched=$(ls -1t $dir/${pat} 2>/dev/null | head -n 5)`,
+      `if [ -z "$matched" ]; then matched=$(ls -1t $dir/*.log 2>/dev/null | head -n 5); fi`,
+      `[ -n "$matched" ] || { echo "No Laravel log files found in $dir matching ${pat}" >&2; exit 1; }`,
+      `printf '[tailing] %s\\n' "$(printf '%s' "$matched" | tr '\\n' ' ')"`,
+      `exec tail -n ${n} -F -- $matched`,
+    ].join('; ');
+  }
+
+  if (source === 'pm2') {
+    if (cleanTarget && !/^[A-Za-z0-9_.:@-]+$/.test(cleanTarget)) {
+      throw new Error('Invalid PM2 app name or ID');
+    }
+    const pm2Target = cleanTarget ? ` ${escapeShellArg(cleanTarget)}` : '';
+    const logGlob = cleanTarget ? `$HOME/.pm2/logs/*${cleanTarget}*.log` : `$HOME/.pm2/logs/*.log`;
+    return [
+      `export PATH="$HOME/.nvm/versions/node/$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | tail -n 1)/bin:$HOME/.volta/bin:$HOME/.fnm/current/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"`,
+      `if command -v pm2 >/dev/null 2>&1; then`,
+      `  NO_COLOR=1 exec pm2 logs${pm2Target} --lines ${n} 2>&1`,
+      `else`,
+      `  matched=$(ls -1t ${logGlob} 2>/dev/null | head -n 5)`,
+      `  [ -n "$matched" ] || { echo "pm2 CLI not found and no logs in ~/.pm2/logs" >&2; exit 1; }`,
+      `  printf '[tailing] %s\\n' "$(printf '%s' "$matched" | tr '\\n' ' ')"`,
+      `  exec tail -n ${n} -F -- $matched`,
+      `fi`,
+    ].join(' ');
   }
 
   if (source === 'docker') {
@@ -112,20 +222,48 @@ export function createLogStreamManager(send) {
     streams.set(streamId, { procs });
 
     for (const alias of unique) {
-      const resolved = resolveSshConnectTarget(alias);
-      const { identityPath, cleanup } = prepareIdentityForAlias(alias);
+      const sshTarget = resolveSshConnectTarget(alias);
+      const controlPath = getActiveSshControlSocket(sshTarget, {
+        useTailscale: Boolean(useTailscale),
+      });
+      let prepared = null;
+      if (!controlPath) {
+        try {
+          prepared = prepareIdentityForAlias(sshTarget);
+        } catch {
+          prepared = null;
+        }
+      }
+      const cleanup = () => {
+        try {
+          prepared?.cleanup?.();
+        } catch {
+          /* ignore */
+        }
+      };
+      const connArgs = controlPath
+        ? ['-o', 'ControlMaster=no', '-o', `ControlPath=${controlPath}`]
+        : [
+            '-o',
+            'ControlMaster=no',
+            '-o',
+            'ControlPath=none',
+            ...tailscaleArgs,
+            ...sshIdentityArgs(prepared?.path),
+          ];
       const args = [
         '-o',
         'BatchMode=yes',
         '-o',
         'ConnectTimeout=10',
         '-o',
+        'StrictHostKeyChecking=accept-new',
+        '-o',
         'ServerAliveInterval=15',
         '-o',
         'ServerAliveCountMax=3',
-        ...tailscaleArgs,
-        ...sshIdentityArgs(identityPath),
-        resolved.target,
+        ...connArgs,
+        sshTarget,
         remoteCmd,
       ];
 
@@ -147,13 +285,14 @@ export function createLogStreamManager(send) {
         const parts = buf.split(/\r?\n/);
         buf = parts.pop() || '';
         for (const rawLine of parts) {
-          if (!rawLine.trim()) continue;
+          const cleanLine = rawLine.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+          if (!cleanLine.trim()) continue;
           send({
             type: 'log-line',
             streamId,
             alias,
-            line: rawLine,
-            level: isErr ? 'error' : classifyLogLevel(rawLine),
+            line: cleanLine,
+            level: isErr ? 'error' : classifyLogLevel(cleanLine),
             at: Date.now(),
           });
         }

@@ -5,6 +5,7 @@ import {
   LuArrowLeftRight,
   LuArrowRight,
   LuArrowUp,
+  LuBox,
   LuCheck,
   LuCopy,
   LuExternalLink,
@@ -407,6 +408,10 @@ function SftpPane({
   const [session, setSession] = useState(null); // { sessionId, alias, hostName, username, useTailscale, homeDir }
   const [connecting, setConnecting] = useState(false);
   const [hostQuery, setHostQuery] = useState('');
+  const [pickerSource, setPickerSource] = useState('ssh'); // 'ssh' | 'docker'
+  const [dockerContainers, setDockerContainers] = useState([]);
+  const [dockerLoading, setDockerLoading] = useState(false);
+  const [dockerNote, setDockerNote] = useState(null);
   const [currentPath, setCurrentPath] = useState(defaultLocal ? '~' : '/');
   const [sep, setSep] = useState('/');
   const [editingPath, setEditingPath] = useState(false);
@@ -518,10 +523,37 @@ function SftpPane({
     }
   }, [loadDir]);
 
+  useEffect(() => {
+    if (mode !== 'disconnected' || pickerSource !== 'docker') return;
+    let active = true;
+    setDockerLoading(true);
+    setDockerNote(null);
+    fetch('/api/containers')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setDockerContainers(data?.docker?.containers || []);
+        setDockerNote(data?.docker?.available ? null : data?.docker?.note || 'Docker not running');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setDockerNote(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (active) setDockerLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, pickerSource]);
+
   const connectRemote = useCallback(
     async (args) => {
       const {
         alias,
+        dockerTarget = null,
+        dockerName = null,
+        hostAlias = '',
         useTailscale = false,
         initialCwd = null,
         password = null,
@@ -546,6 +578,9 @@ function SftpPane({
       try {
         const data = await sftpApi('connect', {
           alias,
+          dockerTarget,
+          dockerName,
+          hostAlias,
           useTailscale,
           password,
           passphrase,
@@ -582,13 +617,18 @@ function SftpPane({
     [loadDir]
   );
 
-  // Handle external launch request (e.g. "Open SFTP" from a host card or terminal footer).
+  // Handle external launch request (e.g. "Open SFTP" from a host card, terminal, or Containers view).
   useEffect(() => {
-    if (!initialConnect?.alias || !initialConnect?.nonce) return;
+    if ((!initialConnect?.alias && !initialConnect?.dockerTarget) || !initialConnect?.nonce) {
+      return;
+    }
     if (handledNonceRef.current === initialConnect.nonce) return;
     handledNonceRef.current = initialConnect.nonce;
     void connectRemote({
-      alias: initialConnect.alias,
+      alias: initialConnect.alias || null,
+      dockerTarget: initialConnect.dockerTarget || null,
+      dockerName: initialConnect.dockerName || null,
+      hostAlias: initialConnect.hostAlias || '',
       useTailscale: Boolean(initialConnect.useTailscale),
       initialCwd: initialConnect.cwd || null,
     });
@@ -894,6 +934,10 @@ function SftpPane({
       onOpenSshHere?.(session.alias, {
         remoteCwd: targetCwd,
         useTailscale: Boolean(session.useTailscale),
+        isDocker: Boolean(session.isDocker),
+        dockerTarget: session.dockerTarget || null,
+        dockerName: session.dockerName || null,
+        hostAlias: session.hostAlias || '',
       });
     }
     if (actionId === 'open-cursor' || actionId === 'open-vscode') {
@@ -953,10 +997,19 @@ function SftpPane({
             </>
           ) : mode === 'remote' && session ? (
             <>
-              <LuServer size={14} className="sftp-pane-icon remote" />
+              {session.isDocker ? (
+                <LuBox size={14} className="sftp-pane-icon remote" />
+              ) : (
+                <LuServer size={14} className="sftp-pane-icon remote" />
+              )}
               <span className="sftp-pane-title" title={session.hostName}>
                 {session.alias}
               </span>
+              {session.isDocker && (
+                <span className="ops-docker-pill" title="Docker container filesystem">
+                  Docker
+                </span>
+              )}
               {session.useTailscale && (
                 <span className="sftp-ts-pill" title="Connected via Tailscale">
                   <TailscaleIcon size={11} />
@@ -990,16 +1043,24 @@ function SftpPane({
                 <button
                   type="button"
                   className="sftp-chip-btn"
-                  title={`Open SSH terminal at ${currentPath}`}
+                  title={
+                    session.isDocker
+                      ? `Open container shell at ${currentPath}`
+                      : `Open SSH terminal at ${currentPath}`
+                  }
                   onClick={() =>
                     onOpenSshHere(session.alias, {
                       remoteCwd: currentPath,
                       useTailscale: Boolean(session.useTailscale),
+                      isDocker: Boolean(session.isDocker),
+                      dockerTarget: session.dockerTarget || null,
+                      dockerName: session.dockerName || null,
+                      hostAlias: session.hostAlias || '',
                     })
                   }
                 >
                   <LuTerminal size={12} />
-                  SSH Here
+                  {session.isDocker ? 'Shell Here' : 'SSH Here'}
                 </button>
               )}
               <button
@@ -1043,22 +1104,47 @@ function SftpPane({
       {mode === 'disconnected' ? (
         <div className="sftp-picker">
           <div className="sftp-picker-head">
-            <div className="sftp-picker-title">Connect SFTP Host</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div className="sftp-picker-title">
+                {pickerSource === 'docker' ? 'Browse Docker Container' : 'Connect SFTP Host'}
+              </div>
+              <div className="ops-seg text-seg" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pickerSource === 'ssh'}
+                  className={pickerSource === 'ssh' ? 'active' : ''}
+                  onClick={() => setPickerSource('ssh')}
+                >
+                  SSH
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={pickerSource === 'docker'}
+                  className={pickerSource === 'docker' ? 'active' : ''}
+                  onClick={() => setPickerSource('docker')}
+                >
+                  Docker
+                </button>
+              </div>
+            </div>
             <div className="sftp-picker-sub">
-              Click a host to connect directly, or click the Tailscale icon to
-              route through your Tailscale exit node.
+              {pickerSource === 'docker'
+                ? 'Browse, upload, download, and edit files inside any running local Docker container.'
+                : 'Click a host to connect directly, or click the Tailscale icon to route through your Tailscale exit node.'}
             </div>
             <div className="sftp-picker-controls">
               <div className="sftp-picker-search">
                 <LuSearch size={13} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder="Filter SSH hosts…"
+                  placeholder={pickerSource === 'docker' ? 'Filter Docker containers…' : 'Filter SSH hosts…'}
                   value={hostQuery}
                   onChange={(e) => setHostQuery(e.target.value)}
                 />
               </div>
-              {hostsApi?.onSortChange && (
+              {pickerSource === 'ssh' && hostsApi?.onSortChange && (
                 <SortDropdown
                   className="sftp-picker-sort"
                   value={hostsApi.sort}
@@ -1073,10 +1159,60 @@ function SftpPane({
           {connecting && (
             <div className="sftp-connecting-banner">
               <LuRefreshCw size={13} className="ts-spin" />
-              Connecting SFTP session…
+              {pickerSource === 'docker' ? 'Mounting container filesystem…' : 'Connecting SFTP session…'}
             </div>
           )}
 
+          {pickerSource === 'docker' ? (
+            <div className="sftp-picker-list">
+              {dockerLoading ? (
+                <div className="sftp-picker-empty">Scanning local Docker containers…</div>
+              ) : dockerNote ? (
+                <div className="sftp-picker-empty">{dockerNote}</div>
+              ) : dockerContainers.length === 0 ? (
+                <div className="sftp-empty">No running local Docker containers found.</div>
+              ) : (
+                dockerContainers
+                  .filter((c) => {
+                    const q = hostQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return `${c.name} ${c.image} ${c.id}`.toLowerCase().includes(q);
+                  })
+                  .map((c) => (
+                    <div
+                      key={c.id || c.name}
+                      role="button"
+                      tabIndex={0}
+                      className="sftp-host-row"
+                      onClick={() => {
+                        if (connecting) return;
+                        void connectRemote({
+                          dockerTarget: c.id || c.name,
+                          dockerName: c.name,
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if ((e.key === 'Enter' || e.key === ' ') && !connecting) {
+                          e.preventDefault();
+                          void connectRemote({
+                            dockerTarget: c.id || c.name,
+                            dockerName: c.name,
+                          });
+                        }
+                      }}
+                    >
+                      <LuBox size={14} className="sftp-host-row-icon" />
+                      <div className="sftp-host-row-text">
+                        <div className="sftp-host-row-name">{c.name}</div>
+                        <div className="sftp-host-row-meta">
+                          {c.image} · {c.status}
+                        </div>
+                      </div>
+                    </div>
+                  ))
+              )}
+            </div>
+          ) : (
           <div className="sftp-picker-list">
             {filteredHosts.map((host) => (
               <div
@@ -1143,6 +1279,7 @@ function SftpPane({
               </div>
             )}
           </div>
+          )}
         </div>
       ) : (
         <>
@@ -1514,14 +1651,16 @@ function SftpPane({
                     ? [
                         {
                           id: 'ssh-here',
-                          label: 'Open SSH Terminal Here',
+                          label: session?.isDocker
+                            ? 'Open Container Shell Here'
+                            : 'Open SSH Terminal Here',
                         },
                       ]
                     : []),
-                  ...(editors.cursor
+                  ...(!(mode === 'remote' && session?.isDocker) && editors.cursor
                     ? [{ id: 'open-cursor', label: 'Open in Cursor Here' }]
                     : []),
-                  ...(editors.vscode
+                  ...(!(mode === 'remote' && session?.isDocker) && editors.vscode
                     ? [{ id: 'open-vscode', label: 'Open in VS Code Here' }]
                     : []),
                   ...(canTransferToOther
@@ -1542,11 +1681,13 @@ function SftpPane({
               : [
                   { id: 'mkdir', label: 'New folder' },
                   { id: 'file', label: 'New file' },
-                  ...(editors.cursor || editors.vscode ? [{ separator: true }] : []),
-                  ...(editors.cursor
+                  ...(!(mode === 'remote' && session?.isDocker) && (editors.cursor || editors.vscode)
+                    ? [{ separator: true }]
+                    : []),
+                  ...(!(mode === 'remote' && session?.isDocker) && editors.cursor
                     ? [{ id: 'open-cursor', label: 'Open in Cursor Here' }]
                     : []),
-                  ...(editors.vscode
+                  ...(!(mode === 'remote' && session?.isDocker) && editors.vscode
                     ? [{ id: 'open-vscode', label: 'Open in VS Code Here' }]
                     : []),
                   { separator: true },

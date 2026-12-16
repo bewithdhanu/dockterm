@@ -5,8 +5,8 @@
 <h1 align="center">DockTerm</h1>
 
 <p align="center">
-  <strong>Modern SSH, Dual-Pane SFTP, Port Forwarding &amp; App-Isolated Tailscale workspace for macOS, Windows, and Linux.</strong><br />
-  Manage <code>~/.ssh/config</code> hosts with groups &amp; environment badges, jump anywhere with <code>⌘K</code>, route individual sessions through Tailscale exit nodes, transfer &amp; diff remote files over SFTP, manage port forwards &amp; SSH keys, inspect Docker/systemd, and broadcast across split panes — all local-first.
+  <strong>Modern SSH, Dual-Pane SFTP, Fleet Health, Live Multi-Host Logs, Containers &amp; App-Isolated Tailscale workspace for macOS, Windows, and Linux.</strong><br />
+  Manage <code>~/.ssh/config</code> hosts with groups &amp; environment badges, jump anywhere with <code>⌘K</code>, probe your fleet’s live CPU/RAM/Disk, stream logs across servers in persistent tabs (<code>systemd</code>, Docker, Apache, Laravel, PM2, wildcards), browse local &amp; remote Docker container files like FTP, manage Kubernetes pods, port forwards &amp; SSH keys, and open any remote host directly in Cursor or VS Code — all local-first.
 </p>
 
 <p align="center">
@@ -103,14 +103,22 @@
 - **Terminal ↔ SFTP Folder Sync** — open SFTP from any terminal to land in its current remote `pwd`, or click **SSH Here** from any SFTP folder to open an SSH terminal right inside that directory.
 - **Folder Diff & Incremental Sync** — compare left and right directories (`Only Left`, `Only Right`, `Modified`, `Identical`) and sync only selected changes in either direction.
 
-### 6. Parameterized Snippets, Multi-Host Runner & Zero-Agent Remote Ops
+### 6. Fleet Health Dashboard, Persistent Multi-Host Logs & Containers/Pods
+- **Fleet Health Dashboard** — probe up to 36 SSH hosts concurrently over SSH ControlMaster or Tailscale in a dense, sortable **Ops Table** (or **Cards** view) with live CPU load, RAM, Swap, Root Disk GB, Kernel/Arch, Uptime, Docker container counts, status filters (`Online`, `Attention`, `Offline`), and a right-edge **Host Inspector Drawer** with single-host re-probe and one-click SSH/SFTP/Logs/Cursor/VS Code actions.
+- **Persistent Multi-Host Log Streamer** — stream live logs from **`systemd`**, **Docker**, **Files** (with wildcard globs like `laravel*` & directory auto-tailing), **Apache**, **Laravel**, and **PM2** across multiple SSH hosts simultaneously. Each started stream opens in a **persistent top-bar tab** so it stays live while you work elsewhere, remembers your previous selection, keeps a clickable **Recent Log Streams** history, and supports **Unified Timeline vs Split-by-Host Columns**, buffered Pause (`Jump to live`), regex highlighting, per-host mute/solo, and a JSON pretty-printing line inspector.
+- **Local & Remote Containers + Kubernetes Pods (with FTP File Browser)** — manage **Local Docker**, **Remote SSH Docker** (over SSH or Tailscale), and **Kubernetes Pods** in a unified grouped table (Compose stacks & K8s namespaces) with `Show stopped`, clickable `localhost:port ↗` links, **Shell (`exec`)**, **Follow Logs**, **Start/Stop/Restart**, a right-edge Inspector with inline logs preview & multi-container pod picker, and **Dual-Pane Container File Browsing (FTP/SFTP)** to upload, download, edit in Monaco, or open a shell right inside any container directory.
+- **Smart Terminal Notifications & Watch Triggers** — configure custom regex watch triggers (with cooldown) and long-running background command completion notifications that jump straight to the matching tab on click.
+- **Open in Cursor / VS Code Here** — official Remote-SSH and local folder launch from right-click menus across Hosts, SFTP, Terminals, and Fleet Health.
+- **Settings Screen & Built-In Update Checker** — centralized Settings for appearance, themes, terminal/safety triggers, Tailscale, SSH config/keys, and quiet GitHub Releases update checks.
+
+### 7. Parameterized Snippets, Multi-Host Runner & Zero-Agent Remote Ops
 - **Parameterized Snippets (`~/.ssh/shippets`)** — use `{{service}}` or `{{lines:100}}` placeholders to prompt for values with live command preview before executing; stays out of typed command history.
 - **Multi-Host Snippet Runner** — `⌘`-click or marquee-select multiple host cards (or click **Run on Hosts…** on any snippet) to execute commands across up to 40 hosts in parallel with per-host exit codes, timing, and stdout/stderr viewer.
 - **Docker & Systemd Quick Inspector (`Ops`)** — inspect remote Docker containers and `systemd` units directly from the session footer with one-click **Logs**, **Exec Shell**, **Restart**, **Start**, and **Stop** (zero server agents required; reuses ControlMaster SSH multiplexing).
 - **Procs, Ports, `pkill` & Telemetry** — live RX/TX rates, CPU/RAM/Disk/Public IP stats, process & listening port tables, and out-of-band `pkill` by PID or port (`sudo -n`).
 - **Secret-Safe Command History** — 30-day searchable host/CWD history that automatically filters out password prompts and full-screen TUIs (`vim`, `htop`, `less`).
 
-### 7. Local-First Security Architecture
+### 8. Local-First Security Architecture
 - **Loopback-Only Authenticated Backend** — binds exclusively to `127.0.0.1` with strict `Host`/`Origin` validation and a per-launch `DOCKTERM_AUTH_TOKEN`.
 - **OS-Keychain Encrypted Password Vault** — saved SSH passwords are encrypted at rest with **AES-256-GCM** backed by Electron `safeStorage` (macOS Keychain, Windows DPAPI, Linux libsecret).
 - **ControlMaster Multiplexing & Ephemeral `0600` Identities** — background ops reuse active authenticated SSH sessions seamlessly, and key contents are isolated to ephemeral `0600` temp files cleaned up on exit.
@@ -123,13 +131,15 @@
 | --- | --- |
 | **Navigation & Hosts** | `⌘K` Command Palette, `~/.ssh/config` sync, Groups/Tags/Favorites, `PROD`/`STAGING`/`DEV` badges, Save & Connect, OS badges, Monaco config editor |
 | **Tunnels & Keys** | Local (`-L`) / Remote (`-R`) / SOCKS5 (`-D`) port forwards + browser launch; SSH key inspector, Ed25519/RSA keygen, `chmod 0600` fix, `ssh-copy-id` |
-| **Terminal & Safety** | `⌘F` scrollback search, Smart Reconnect + keepalives, Split-Pane Broadcast Input, Multiline & Prod Danger Paste Guard, Markdown transcript export |
-| **Tailscale** | App-isolated userspace `tailscaled`, SOCKS5/HTTP local proxies, exit node switcher, per-session Direct vs Tailscale routing |
-| **SFTP** | First-class SFTP tabs, Local↔Remote & Remote↔Remote streaming, Auto-Upload Local Editor (VS Code/Cursor/Zed), Inline Monaco, Folder Diff & Sync, SSH Here |
+| **Fleet Health** | Dense sortable Ops Table + Cards view, live CPU/RAM/Swap/Disk/Kernel/Docker telemetry, Right-Edge Host Inspector, single-host re-probe |
+| **Live Logs** | Persistent log tabs, `systemd` / Docker / File (wildcards & dirs) / Apache / Laravel / PM2, Unified & Split columns, buffered Pause, JSON inspector, saved history |
+| **Containers & Pods** | Local & Remote SSH Docker (Compose grouped) + Kubernetes Pods (namespace grouped), **Container FTP File Browser**, Shell, Logs preview, Start/Stop/Restart, clickable ports |
+| **SFTP & Editors** | First-class SFTP tabs (SSH & Docker containers), Auto-Upload Local Editor, Inline Monaco, Folder Diff & Sync, SSH/Shell Here, Open in Cursor / VS Code |
+| **Terminal & Safety** | `⌘F` scrollback search, Smart Reconnect, Broadcast Input, Multiline & Prod Danger Paste Guard, Watch Triggers & completion alerts, Markdown transcript export |
 | **Snippets & History** | `~/.ssh/shippets` with `{{var:default}}` parameters, Multi-Host Parallel Runner, 30-day searchable history with password/TUI filtering |
 | **Remote Ops** | Docker & Systemd Inspector (Logs/Shell/Restart/Stop), CPU/RAM/Disk/Public IP stats, Procs/Ports explorer, `pkill` by PID or port |
 | **Security** | `127.0.0.1` + per-launch auth token, `Host`/`Origin` guards, OS-keychain AES-256-GCM password vault, ControlMaster multiplexing |
-| **Desktop** | macOS (arm64/x64), Windows (x64/arm64), Linux (x64/arm64) — bundled Node runtime, Finder Quick Actions & `dockterm://` URLs |
+| **Desktop** | macOS (arm64/x64, Developer ID notarized), Windows (x64/arm64), Linux (x64/arm64) — slim Electron embedded Node runtime (~88 MB `.dmg`), built-in Update Checker |
 
 ---
 
@@ -165,7 +175,7 @@ open "dockterm://new-window?path=/path/to/folder"
 
 ## Development Quick Start
 
-Requires **Node.js 20–24** for local development. Packaged desktop apps bundle their own Node runtime.
+Requires **Node.js 20–24** for local development. Packaged desktop apps run the backend directly on Electron's embedded Node v22 runtime (`ELECTRON_RUN_AS_NODE=1`) — no duplicate Node binary required.
 
 ```bash
 git clone https://github.com/bewithdhanu/dockterm.git
@@ -173,7 +183,7 @@ cd dockterm
 npm install
 
 npm run dev          # Vite frontend (http://localhost:5173) + Express/WS backend
-npm run desktop      # Build client, ensure bundled Node runtime, launch Electron
+npm run desktop      # Build client and launch Electron
 npm run dist:dir     # Package an unpacked app for your current OS/arch
 ```
 
@@ -181,9 +191,8 @@ npm run dist:dir     # Package an unpacked app for your current OS/arch
 | --- | --- |
 | `npm run dev` | Run Vite dev server + Express/WebSocket backend concurrently |
 | `npm run build` | Build production React bundle into `client/dist/` |
-| `npm run desktop` | Build UI, fetch bundled Node runtime, and launch Electron |
+| `npm run desktop` | Build UI and launch Electron desktop app |
 | `npm run dist:mac` / `dist:win` / `dist:linux` | Build platform installers |
-| `npm run runtime:node` | Fetch the official Node binary into `runtime/` |
 | `node scripts/capture-demo-shots.mjs` | Regenerate real Retina demo screenshots using 100% synthetic data |
 
 ---
